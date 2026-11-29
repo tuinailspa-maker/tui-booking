@@ -6,7 +6,6 @@ import { useSquareSync } from "@/hooks/use-square-sync";
 import { allServices, selectedServiceDuration, selectedServicePrice, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
 import { ServiceTree } from "@/components/booking/service-tree";
 import { translations } from "@/components/booking/copy";
-import { getComboDiscountDetails } from "@/data/comboDiscount";
 import { getClosingTimeForDate } from "@/data/staffSchedule";
 import { BackupBill } from "@/components/booking/backup-bill";
 import type { SquarePaymentSummary } from "@/data/squarePayment";
@@ -114,12 +113,11 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
     const service = allServices.find((item) => item.id === id);
     return guestTotal + (service ? selectedServicePrice(service, addOns[guestIndex]?.[id]) : 0);
   }, 0), 0);
-  const discount = getComboDiscountDetails(serviceIds, addOns).amount;
   const manualDiscountNumber = Number(manualDiscountValue);
   const manualDiscountAmount = manualDiscountValue && Number.isFinite(manualDiscountNumber) && manualDiscountNumber > 0
-    ? Math.min(Math.max(0, subtotal - discount), manualDiscountType === "PERCENTAGE" ? (subtotal - discount) * manualDiscountNumber / 100 : manualDiscountNumber)
+    ? Math.min(Math.max(0, subtotal), manualDiscountType === "PERCENTAGE" ? subtotal * manualDiscountNumber / 100 : manualDiscountNumber)
     : 0;
-  const taxableSubtotal = Math.round(Math.max(0, subtotal - discount - manualDiscountAmount) * 100) / 100;
+  const taxableSubtotal = Math.round(Math.max(0, subtotal - manualDiscountAmount) * 100) / 100;
   const tps = Math.round(taxableSubtotal * 0.05 * 100) / 100;
   const tvq = Math.round(taxableSubtotal * 0.09975 * 100) / 100;
   const estimatedTotal = Math.round((taxableSubtotal + tps + tvq) * 100) / 100;
@@ -234,14 +232,11 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
 
   async function recordCheckout(checkout: { tipAmount: number; paymentMethod: "Card" | "Cash" }) {
     const squareOrderId = readSquareOrder(bookingId) || null;
-    const combo = getComboDiscountDetails(serviceIds, addOns);
-    const discountByGuest = new Map(combo.qualifyingGuests.map((guest) => [guest.guestIndex, 5]));
     const grossByGuest = serviceIds.map((ids, index) => ids.reduce((sum, id) => {
       const service = allServices.find((item) => item.id === id);
       return sum + (service ? selectedServicePrice(service, addOns[index]?.[id]) : 0);
     }, 0));
-    const afterCombo = grossByGuest.map((amount, index) => Math.max(0, amount - (discountByGuest.get(index) ?? 0)));
-    const totalAfterCombo = afterCombo.reduce((sum, amount) => sum + amount, 0);
+    const totalGross = grossByGuest.reduce((sum, amount) => sum + amount, 0);
     const manualDiscountCents = Math.round(manualDiscountAmount * 100);
     const tipCents = Math.round(checkout.tipAmount * 100);
     let allocatedDiscount = 0;
@@ -249,12 +244,12 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
     const transactedGuests = serviceIds.map((ids, guestIndex) => {
       const discountShare = guestIndex === serviceIds.length - 1
         ? manualDiscountCents - allocatedDiscount
-        : Math.round(manualDiscountCents * (totalAfterCombo > 0 ? afterCombo[guestIndex] / totalAfterCombo : 1 / serviceIds.length));
+        : Math.round(manualDiscountCents * (totalGross > 0 ? grossByGuest[guestIndex] / totalGross : 1 / serviceIds.length));
       allocatedDiscount += discountShare;
-      const subtotalCents = Math.max(0, Math.round(afterCombo[guestIndex] * 100) - discountShare);
+      const subtotalCents = Math.max(0, Math.round(grossByGuest[guestIndex] * 100) - discountShare);
       const tipShare = guestIndex === serviceIds.length - 1
         ? tipCents - allocatedTip
-        : Math.round(tipCents * (totalAfterCombo > 0 ? subtotalCents / Math.max(1, Math.round(totalAfterCombo * 100) - manualDiscountCents) : 1 / serviceIds.length));
+        : Math.round(tipCents * (totalGross > 0 ? subtotalCents / Math.max(1, Math.round(totalGross * 100) - manualDiscountCents) : 1 / serviceIds.length));
       allocatedTip += tipShare;
       const services = ids.flatMap((id) => {
         const service = allServices.find((item) => item.id === id);
@@ -270,7 +265,7 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
           paymentMethod: checkout.paymentMethod,
           appointmentAt: startAt,
           guest: {
-            discountAmount: (Math.round((discountByGuest.get(guestIndex) ?? 0) * 100) + discountShare) / 100,
+            discountAmount: discountShare / 100,
             guestIndex,
             guestName: guestNames[guestIndex]?.trim() || (guestIndex === 0 ? name.trim() || customerName : `Guest ${guestIndex + 1}`),
             technician: technicians[guestIndex] || initialTechnicians[guestIndex] || (guestIndex === 0 ? technician : "Unassigned"),
@@ -380,7 +375,7 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
       {selectionSyncStatus === "syncing" && <p className="admin-access-copy" role="status">Updating services in Square…</p>}
       {selectionSyncStatus === "saved" && <p className="admin-access-copy" role="status">Services updated in Square.</p>}
       {validation && <p className="admin-form-error" role="alert">{validation}</p>}
-      <div className="admin-ticket-totals"><span>Services subtotal<strong>${subtotal.toFixed(2)}</strong></span>{discount > 0 && <span>Combo discount<strong>−${discount.toFixed(2)}</strong></span>}{manualDiscountAmount > 0 && <span>Manual discount<strong>−${manualDiscountAmount.toFixed(2)}</strong></span>}<span>Taxable subtotal<strong>${taxableSubtotal.toFixed(2)}</strong></span><span>TPS (5%)<strong>${tps.toFixed(2)}</strong></span><span>TVQ (9.975%)<strong>${tvq.toFixed(2)}</strong></span><span className="admin-ticket-total">Estimated total with tax<strong>${estimatedTotal.toFixed(2)}</strong></span></div>
+      <div className="admin-ticket-totals"><span>Services subtotal<strong>${subtotal.toFixed(2)}</strong></span>{manualDiscountAmount > 0 && <span>Manual discount<strong>−${manualDiscountAmount.toFixed(2)}</strong></span>}<span>Taxable subtotal<strong>${taxableSubtotal.toFixed(2)}</strong></span><span>TPS (5%)<strong>${tps.toFixed(2)}</strong></span><span>TVQ (9.975%)<strong>${tvq.toFixed(2)}</strong></span><span className="admin-ticket-total">Estimated total with tax<strong>${estimatedTotal.toFixed(2)}</strong></span></div>
       <div className="admin-manual-discount">
         <label>Manual discount
           <span className="admin-discount-controls">

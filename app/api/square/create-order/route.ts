@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import { isVerifiedOwner } from "@/data/teamAccess";
 import { NextResponse } from "next/server";
 import { SQUARE_API_VERSION } from "@/data/squareConfig";
-import { getComboDiscountDetails } from "@/data/comboDiscount";
 import { serviceById, selectedServicePrice, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
 
 const SQUARE_PRODUCTION_URL = "https://connect.squareup.com/v2";
@@ -82,18 +81,15 @@ export async function POST(request: Request) {
     }
   }
 
-  const comboDiscount = getComboDiscountDetails(normalizedServiceIds, normalizedAddOns).amount;
-  const comboDiscountCents = Math.min(subtotalCents, Math.round(comboDiscount * 100));
   const manualDiscountCents = manualDiscount?.type === "FIXED_AMOUNT" ? Math.round(manualDiscount.value * 100) : 0;
-  if (manualDiscount?.type === "FIXED_AMOUNT" && manualDiscountCents > subtotalCents - comboDiscountCents) {
+  if (manualDiscount?.type === "FIXED_AMOUNT" && manualDiscountCents > subtotalCents) {
     return NextResponse.json({ error: "The discount cannot exceed the remaining service subtotal." }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }
-  if (manualDiscount?.type === "PERCENTAGE" && comboDiscountCents >= subtotalCents) {
+  if (manualDiscount?.type === "PERCENTAGE" && subtotalCents <= 0) {
     return NextResponse.json({ error: "A percentage discount cannot be applied to a zero balance." }, { status: 400, headers: { "Cache-Control": "no-store" } });
   }
 
   const discounts = [] as Record<string, unknown>[];
-  if (comboDiscountCents > 0) discounts.push({ uid: "tui-combo-discount", name: "Combo discount", type: "FIXED_AMOUNT", scope: "ORDER", amount_money: { amount: comboDiscountCents, currency: "CAD" } });
   if (manualDiscount?.type === "FIXED_AMOUNT" && manualDiscountCents > 0) discounts.push({ uid: "tui-manual-discount", name: "Manual discount", type: "FIXED_AMOUNT", scope: "ORDER", amount_money: { amount: manualDiscountCents, currency: "CAD" } });
   if (manualDiscount?.type === "PERCENTAGE") discounts.push({ uid: "tui-manual-discount", name: "Manual discount", type: "PERCENTAGE", scope: "ORDER", percentage: String(manualDiscount.value) });
 

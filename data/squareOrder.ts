@@ -48,9 +48,8 @@ export function buildSquareOrder(bill: BillTotals, live: Map<string, SquareServi
 
   const discounts: Record<string, unknown>[] = [];
   const adjustmentCents = bill.grossSubtotalCents - bill.subtotalCents;
-  const isOverride = adjustmentCents !== bill.comboDiscountCents + bill.manualDiscountCents;
+  const isOverride = adjustmentCents !== bill.manualDiscountCents;
   if (!isOverride) {
-    if (bill.comboDiscountCents > 0) discounts.push({ uid: "tui-combo-discount", name: "Combo discount", type: "FIXED_AMOUNT", scope: "ORDER", amount_money: cad(bill.comboDiscountCents) });
     if (bill.manualDiscountCents > 0) discounts.push({ uid: "tui-manual-discount", name: "Manual discount", type: "FIXED_AMOUNT", scope: "ORDER", amount_money: cad(bill.manualDiscountCents) });
   } else if (adjustmentCents > 0) {
     discounts.push({ uid: "tui-bill-adjustment", name: "Bill adjustment", type: "FIXED_AMOUNT", scope: "ORDER", amount_money: cad(adjustmentCents) });

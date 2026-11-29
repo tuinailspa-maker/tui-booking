@@ -128,14 +128,13 @@ function buildSellerNote(request: BookingRequest, guest: BookingGuest, guestInde
   const guestBill = calculateBill({
     selections: [guest.serviceIds],
     addOns: [guest.addOns],
-    manualDiscountCents: calculateBill({ selections: request.guests.map((item) => item.serviceIds), addOns: request.guests.map((item) => item.addOns) }).guestComboDiscountCents[guestIndex],
   });
   const money = (cents: number) => `$${centsToDollars(cents).toFixed(2)}`;
   const note = [
     `Booking ${request.requestId} · GUEST ${guestIndex + 1}/${request.guests.length}.`,
     `Services: ${lines.join("; ")}. Total ${guestDurationMinutes(guest)} min.`,
     `Purchase Subtotal ${money(guestBill.subtotalCents)} CAD; TVQ 9.975% ${money(guestBill.tvqCents)}; TPS 5% ${money(guestBill.tpsCents)}; Tip $0.00; Total ${money(guestBill.totalBeforeTipCents)} CAD.`,
-    `Combo discount -${money(guestBill.manualDiscountCents)}; client note: ${request.client.notes || "none"}.`,
+    `Client note: ${request.client.notes || "none"}.`,
     `Client: ${request.client.firstName} ${request.client.lastName}, ${request.client.phone}, ${request.client.email || ""}.`,
   ].join(" ");
   return note.slice(0, MAX_SQUARE_NOTE_LENGTH);
