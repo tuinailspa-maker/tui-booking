@@ -1,5 +1,4 @@
 import { selectedServiceDuration, selectedServicePrice, serviceById, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
-import { getComboDiscountDetails } from "@/data/comboDiscount";
 import { formatSlotTime } from "@/data/staffSchedule";
 import type { BookingCopy, Language } from "./copy";
 
@@ -27,11 +26,9 @@ export function getBookingTotals(selections: string[][], serviceAddOns: Record<s
     return sum + (service ? selectedServicePrice(service, serviceAddOns[guestIndex]?.[id]) : 0);
   }, 0));
   const subtotal = guestPrices.reduce((sum, value) => sum + value, 0);
-  const comboDiscount = getComboDiscountDetails(selections, serviceAddOns).amount;
   return {
     serviceCount: selections.reduce((sum, ids) => sum + ids.length, 0),
     subtotal,
-    comboDiscount,
     guestDurations,
     duration: guestDurations.length ? Math.max(...guestDurations) : 0,
   };
@@ -115,10 +112,7 @@ export function BookingSummary({ language, copy, partySize, date, time, selectio
       </div>
       <div className="summary-totals">
         <div><span>{copy.totalDuration}</span><strong>{totals.duration} min</strong></div>
-        {totals.comboDiscount > 0 && (
-          <div><span>{language === "en" ? `Combo discount${totals.comboDiscount > 5 ? ` (${totals.comboDiscount / 5}x)` : ""}` : `Rabais combo${totals.comboDiscount > 5 ? ` (${totals.comboDiscount / 5}x)` : ""}`}</span><strong>-{formatCad(totals.comboDiscount, language)}</strong></div>
-        )}
-        <div className="subtotal-row"><span>{copy.subtotal}</span><strong>{formatCad(totals.subtotal - totals.comboDiscount, language)}</strong></div>
+        <div className="subtotal-row"><span>{copy.subtotal}</span><strong>{formatCad(totals.subtotal, language)}</strong></div>
         <p className="tax-note">{copy.taxNote}</p>
       </div>
     </div>

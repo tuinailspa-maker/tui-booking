@@ -559,8 +559,7 @@ export async function reconcileSquareCheckouts(
       : null;
     const selections = orderSelection ? [orderSelection] : group.bookings.map((booking) => resolveBookingSelection(booking, index));
     const bill = calculateBill({ selections: selections.map((item) => item.serviceIds), addOns: selections.map((item) => item.addOns), tipChoice: "custom", customTipCents: payment.tipCents });
-    const netByGuest = bill.guestSubtotalCents.map((gross, guestIndex) => Math.max(0, gross - (bill.guestComboDiscountCents[guestIndex] ?? 0)));
-    const subtotalShares = allocate(payment.subtotalCents, netByGuest);
+    const subtotalShares = allocate(payment.subtotalCents, bill.guestSubtotalCents);
     const tipShares = allocate(payment.tipCents, subtotalShares);
     const transactedAt = new Date(payment.paidAt);
 

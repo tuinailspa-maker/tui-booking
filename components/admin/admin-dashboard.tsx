@@ -11,7 +11,6 @@ import { EndOfDayReport, REPORTS_CACHE_PREFIX } from "./end-of-day-report";
 import { TeamAccessSettings } from "./team-access-settings";
 import { PinLockScreen } from "./pin-lock-screen";
 import { allServices, selectedServiceDuration, selectedServicePrice, serviceById, type ServiceAddOnKey } from "@/data/serviceTree";
-import { getComboDiscountDetails } from "@/data/comboDiscount";
 import { ServiceEditor } from "./service-editor";
 import { PaymentOverrideDialog, type PaymentOverrideTarget } from "./payment-override-dialog";
 import { ReportsDashboard } from "./reports-dashboard";
@@ -135,7 +134,7 @@ function subtotalFor(booking: AdminBooking) {
     const service = allServices.find((item) => item.id === id);
     return guestSum + (service ? selectedServicePrice(service, booking.addOns[guestIndex]?.[id]) : 0);
   }, 0), 0);
-  return Math.max(0, grossSubtotal - getComboDiscountDetails(booking.serviceIds, booking.addOns).amount);
+  return grossSubtotal;
 }
 
 function totalFor(booking: AdminBooking) {

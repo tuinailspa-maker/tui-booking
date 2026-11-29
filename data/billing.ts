@@ -1,4 +1,3 @@
-import { getComboDiscountDetails } from "@/data/comboDiscount";
 import { squareMappingFor, type SquareServiceMapping } from "@/data/squareServiceMap";
 import { selectedServiceDuration, serviceById, serviceDisplayName, type ServiceAddOnKey } from "@/data/serviceTree";
 
@@ -39,9 +38,7 @@ export type BillTotals = {
   lines: BillLine[];
   guestLines: BillLine[][];
   guestSubtotalCents: number[];
-  guestComboDiscountCents: number[];
   grossSubtotalCents: number;
-  comboDiscountCents: number;
   manualDiscountCents: number;
   subtotalCents: number;
   tpsCents: number;
@@ -98,13 +95,10 @@ export function calculateBill(input: BillInput): BillTotals {
   const guestSubtotalCents = guestLines.map((lines) => lines.reduce((sum, line) => sum + line.priceCents, 0));
   const grossSubtotalCents = guestSubtotalCents.reduce((sum, value) => sum + value, 0);
 
-  const combo = getComboDiscountDetails(input.selections, input.addOns);
-  const guestComboDiscountCents = input.selections.map((_, guestIndex) => combo.qualifyingGuests.some((guest) => guest.guestIndex === guestIndex) ? dollarsToCents(combo.amount / Math.max(1, combo.qualifyingGuests.length)) : 0);
-  const comboDiscountCents = Math.min(grossSubtotalCents, guestComboDiscountCents.reduce((sum, value) => sum + value, 0));
-  const manualDiscountCents = Math.min(grossSubtotalCents - comboDiscountCents, clampCents(input.manualDiscountCents));
+  const manualDiscountCents = Math.min(grossSubtotalCents, clampCents(input.manualDiscountCents));
 
   const hasOverride = input.subtotalOverrideCents !== undefined && input.subtotalOverrideCents !== null && Number.isSafeInteger(input.subtotalOverrideCents) && input.subtotalOverrideCents > 0;
-  const subtotalCents = hasOverride ? Math.min(Number(input.subtotalOverrideCents), MAX_AMOUNT_CENTS) : Math.max(0, grossSubtotalCents - comboDiscountCents - manualDiscountCents);
+  const subtotalCents = hasOverride ? Math.min(Number(input.subtotalOverrideCents), MAX_AMOUNT_CENTS) : Math.max(0, grossSubtotalCents - manualDiscountCents);
   const { tpsCents, tvqCents } = taxCents(subtotalCents);
   const totalBeforeTipCents = subtotalCents + tpsCents + tvqCents;
   const tipChoice = input.tipChoice ?? "none";
@@ -114,9 +108,7 @@ export function calculateBill(input: BillInput): BillTotals {
     lines: guestLines.flat(),
     guestLines,
     guestSubtotalCents,
-    guestComboDiscountCents,
     grossSubtotalCents,
-    comboDiscountCents,
     manualDiscountCents,
     subtotalCents,
     tpsCents,
