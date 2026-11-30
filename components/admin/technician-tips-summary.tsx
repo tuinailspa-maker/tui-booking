@@ -62,7 +62,7 @@ const COPY = {
     tipAmount: "Tip Amount",
     empty: "No card bills in this period.",
     printA4: "Print Summary · A4",
-    print58: "Print Summary · 58mm",
+    print58: "Print Selected · 58mm",
     printSlip: "Print slip",
     exportCsv: "Export CSV",
     loadError: "Tips could not be loaded.",
@@ -110,7 +110,7 @@ const COPY = {
     tipAmount: "Pourboire",
     empty: "Aucune facture carte pour cette période.",
     printA4: "Imprimer le sommaire · A4",
-    print58: "Imprimer le sommaire · 58 mm",
+    print58: "Imprimer le relevé sélectionné · 58 mm",
     printSlip: "Imprimer le relevé",
     exportCsv: "Exporter CSV",
     loadError: "Impossible de charger les pourboires.",
@@ -171,7 +171,7 @@ function sumCents(values: number[]) {
 
 function buildRows(records: TipRecord[], roster: string[]): TechnicianRow[] {
   const cardBills = records.filter((record) => record.paymentMethod === "Card");
-  const names = Array.from(new Set([...roster, ...cardBills.map((record) => record.technician)])).filter(Boolean);
+  const names = Array.from(new Set([...roster, ...cardBills.map((record) => record.technician)])).filter((name) => isSlipTechnician(name.trim()));
   return names.map((name) => {
     const bills = cardBills.filter((record) => record.technician === name);
     return {
@@ -235,17 +235,17 @@ function buildSlipHtml(rows: TechnicianRow[], format: "a4" | "58mm", range: { fr
       <header><strong>Tui Nail Spa</strong><span>${t.slipTitle}</span></header>
       <div class="meta"><div><span>${t.technician}</span><b>${escapeHtml(row.name)}</b></div><div><span>${t.period}</span><b>${range.from} → ${range.to}</b></div></div>
       ${body}
-      <div class="totals"><div><span>${t.tippedBills}</span><b>${row.tippedBills}</b></div><div><span>${t.subtotal}</span><b>${money(row.subtotal, lang)}</b></div><div class="grand"><span>${t.tips}</span><b>${money(row.tips, lang)}</b></div></div>
+      <div class="totals"><div><span>${t.billCount}</span><b>${row.bills.length}</b></div><div><span>${t.subtotal}</span><b>${money(row.subtotal, lang)}</b></div><div class="grand"><span>${t.tips}</span><b>${money(row.tips, lang)}</b></div></div>
       <footer><div class="sign">${t.signature}</div><small>${t.printedAt} ${escapeHtml(printed)} · ${t.card}</small></footer>
     </section>`;
   }).join("");
   const css = thermal
-    ? `@page{size:58mm auto;margin:0}html,body{margin:0;padding:0;background:#fff;color:#000}body{width:48mm;padding:1mm 2mm;font:900 13px/1.25 "Courier New",ui-monospace,monospace;font-variant-numeric:tabular-nums;-webkit-print-color-adjust:exact;print-color-adjust:exact}*{color:#000!important;box-sizing:border-box}
-      .slip{padding:0 0 5mm;margin:0 0 4mm;border-bottom:2px dashed #000;break-inside:avoid}header{display:flex;flex-direction:column;align-items:center;gap:2px;padding:3px 0 5px;border-bottom:2px solid #000;text-align:center}header strong{font-size:19px;font-weight:900}header span{font-size:14px;font-weight:900}
-      .meta{display:grid;gap:4px;padding:6px 0;border-bottom:1px dashed #000}.meta div{display:flex;flex-direction:column;gap:1px}.meta span{font-size:11px;font-weight:900}.meta b{font-size:15px;line-height:1.2;overflow-wrap:anywhere}
-      .line{display:flex;justify-content:space-between;align-items:flex-start;gap:4px;padding:4px 0;border-bottom:1px dotted #000;font-size:12px;line-height:1.25}.line span{min-width:0;overflow-wrap:anywhere}.line b{flex:0 0 auto;white-space:nowrap;font-weight:900}
-      .totals{display:grid;gap:3px;padding-top:6px}.totals div{display:flex;justify-content:space-between;align-items:flex-start;gap:4px;font-size:12px;line-height:1.25}.totals span{min-width:0;overflow-wrap:anywhere}.totals b{flex:0 0 auto;white-space:nowrap;font-weight:900}.totals .grand{margin-top:3px;padding-top:5px;border-top:2px solid #000;font-size:16px;line-height:1.2;font-weight:900}
-      footer{padding-top:12px}.sign{padding-top:14px;border-top:1px solid #000;font-size:11px;font-weight:900;overflow-wrap:anywhere}footer small{display:block;margin-top:6px;font-size:10px;font-weight:900;line-height:1.25}`
+    ? `@page{size:58mm auto;margin:0}html,body{margin:0;padding:0;background:#fff;color:#000;-webkit-print-color-adjust:exact;print-color-adjust:exact}body{width:48mm;padding:1mm 2mm;font:700 15px/1.3 "Courier New",ui-monospace,monospace;font-variant-numeric:tabular-nums;-webkit-print-color-adjust:exact;print-color-adjust:exact}*{color:#000!important;font-weight:700!important;box-sizing:border-box}
+      .slip{padding:0 0 5mm;margin:0 0 4mm;border-bottom:2px dashed #000;break-inside:avoid}header{display:flex;flex-direction:column;align-items:center;gap:2px;padding:3px 0 5px;border-bottom:2px solid #000;text-align:center}header strong{font-size:20px;font-weight:800!important}header span{font-size:18px;font-weight:800!important}
+      .meta{display:grid;gap:4px;padding:6px 0;border-bottom:1px dashed #000}.meta div{display:flex;flex-direction:column;gap:1px}.meta span{font-size:14px}.meta b{font-size:16px;line-height:1.2;overflow-wrap:anywhere}
+      .line{display:flex;justify-content:space-between;align-items:flex-start;gap:4px;padding:4px 0;border-bottom:1px dotted #000;font-size:14px;line-height:1.3}.line span{min-width:0;overflow-wrap:anywhere}.line b{flex:0 0 auto;white-space:nowrap;font-weight:800!important}
+      .totals{display:grid;gap:3px;padding-top:6px}.totals div{display:flex;justify-content:space-between;align-items:flex-start;gap:4px;font-size:15px;line-height:1.3}.totals span{min-width:0;overflow-wrap:anywhere}.totals b{flex:0 0 auto;white-space:nowrap;font-weight:800!important}.totals .grand{margin-top:3px;padding-top:5px;border-top:2px solid #000;font-size:20px;line-height:1.2;font-weight:800!important}
+      footer{padding-top:12px}.sign{padding-top:14px;border-top:1px solid #000;font-size:14px;overflow-wrap:anywhere}footer small{display:block;margin-top:6px;font-size:14px;line-height:1.3}`
     : `@page{size:A4;margin:14mm}html,body{margin:0;background:#fff;color:#111}body{font:12px/1.45 Arial,Helvetica,sans-serif;font-variant-numeric:tabular-nums}*{box-sizing:border-box}
       .slip{break-after:page;padding-bottom:8mm}.slip:last-child{break-after:auto}header{display:flex;justify-content:space-between;align-items:baseline;padding-bottom:8px;border-bottom:2px solid #111}header strong{font-size:20px}header span{font-size:14px;font-weight:700}
       .meta{display:flex;gap:40px;padding:12px 0}.meta div{display:flex;flex-direction:column}.meta span{color:#555;font-size:10px;text-transform:uppercase;letter-spacing:.04em}.meta b{font-size:15px}
@@ -289,6 +289,9 @@ export function TechnicianTipsSummary({ technicians = [] }: { technicians?: stri
   const activeTechnician = selectedTechnician && technicianOptions.includes(selectedTechnician) ? selectedTechnician : null;
   const reportRows = activeTechnician ? rows.filter((row) => row.name === activeTechnician) : rows;
   const slipRows = reportRows.filter((row) => isSlipTechnician(row.name));
+  const thermalRows = activeTechnician
+    ? rows.filter((row) => row.name === activeTechnician && isSlipTechnician(row.name))
+    : isStaff && slipRows.length === 1 ? slipRows : [];
   const totalTips = sumCents(reportRows.map((row) => row.tips));
   const totalSubtotal = sumCents(reportRows.map((row) => row.subtotal));
   const totalBills = reportRows.reduce((sum, row) => sum + row.bills.length, 0);
@@ -310,7 +313,7 @@ export function TechnicianTipsSummary({ technicians = [] }: { technicians?: stri
           {(["en", "fr"] as const).map((option) => <button key={option} type="button" aria-pressed={lang === option} className={lang === option ? styles.langActive : undefined} onClick={() => setLang(option)}>{option.toUpperCase()}</button>)}
         </div>
         <button type="button" className="admin-secondary-button" onClick={() => printHtml(buildSlipHtml(reportRows, "a4", range, lang))} disabled={!reportRows.length}>{t.printA4}</button>
-        <button type="button" className="admin-secondary-button" onClick={() => print58mm(buildSlipHtml(slipRows, "58mm", range, lang))} disabled={!slipRows.length}>{t.print58}</button>
+        <button type="button" className="admin-secondary-button" onClick={() => print58mm(buildSlipHtml(thermalRows, "58mm", range, lang))} disabled={!thermalRows.length}>{t.print58}</button>
         <button type="button" className="admin-primary-button" onClick={() => exportCsv(reportRows, range, lang)} disabled={!reportRows.length}>{t.exportCsv}</button>
       </div>
     </div>
