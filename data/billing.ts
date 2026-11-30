@@ -13,6 +13,8 @@ const TIP_PERCENTS: Record<Exclude<TipChoice, "none" | "custom">, number> = { "1
 export type BillInput = {
   selections: string[][];
   addOns: Record<string, ServiceAddOnKey>[];
+  /** Per guest: serviceId -> custom total line price in cents (base + add-on) for this appointment only. */
+  priceOverrides?: Record<string, number>[];
   manualDiscountCents?: number;
   subtotalOverrideCents?: number | null;
   tipChoice?: TipChoice;
@@ -20,6 +22,8 @@ export type BillInput = {
 };
 
 export type BillLine = {
+  /** True when staff typed a custom price for this line; the catalog price is untouched. */
+  priceOverridden: boolean;
   guestIndex: number;
   serviceId: string;
   nameEn: string;
@@ -66,7 +70,7 @@ export function tipCentsFor(subtotalCents: number, choice: TipChoice, customTipC
   return Math.round((subtotalCents * TIP_PERCENTS[choice]) / 100);
 }
 
-export function buildBillLines(selections: string[][], addOns: Record<string, ServiceAddOnKey>[]): BillLine[][] {
+export function buildBillLines(selections: string[][], addOns: Record<string, ServiceAddOnKey>[], priceOverrides: Record<string, number>[] = []): BillLine[][] {
   return selections.map((ids, guestIndex) => ids.flatMap((serviceId) => {
     const service = serviceById.get(serviceId);
     if (!service) return [];
@@ -74,7 +78,10 @@ export function buildBillLines(selections: string[][], addOns: Record<string, Se
     const basePriceCents = dollarsToCents(service.priceCad);
     const addOnPriceCents = addOnKey && service.addOn ? dollarsToCents(service.addOn.priceCad) : 0;
     const mapping = squareMappingFor(serviceId);
+    const override = priceOverrides[guestIndex]?.[serviceId];
+    const hasOverride = typeof override === "number" && Number.isSafeInteger(override) && override >= 0;
     return [{
+      priceOverridden: hasOverride,
       guestIndex,
       serviceId,
       nameEn: serviceDisplayName(service, "en"),
@@ -82,7 +89,7 @@ export function buildBillLines(selections: string[][], addOns: Record<string, Se
       addOnKey,
       addOnNameEn: addOnKey ? service.addOn?.nameEn : undefined,
       addOnPriceCents,
-      priceCents: basePriceCents + addOnPriceCents,
+      priceCents: hasOverride ? Math.min(override, MAX_AMOUNT_CENTS) : basePriceCents + addOnPriceCents,
       durationMinutes: selectedServiceDuration(service, addOnKey),
       square: mapping,
       squarePriceMatches: Boolean(mapping && mapping.priceCents === basePriceCents),
@@ -91,7 +98,7 @@ export function buildBillLines(selections: string[][], addOns: Record<string, Se
 }
 
 export function calculateBill(input: BillInput): BillTotals {
-  const guestLines = buildBillLines(input.selections, input.addOns);
+  const guestLines = buildBillLines(input.selections, input.addOns, input.priceOverrides);
   const guestSubtotalCents = guestLines.map((lines) => lines.reduce((sum, line) => sum + line.priceCents, 0));
   const grossSubtotalCents = guestSubtotalCents.reduce((sum, value) => sum + value, 0);
 
@@ -153,6 +160,22 @@ export function parseBillInput(body: Record<string, unknown>): BillValidation {
     safeAddOns.push(keys);
   }
 
+  const priceOverrides: Record<string, number>[] = selections.map(() => ({}));
+  const rawOverrides = body.priceOverrides;
+  if (rawOverrides !== undefined && rawOverrides !== null) {
+    if (!Array.isArray(rawOverrides) || rawOverrides.length > selections.length) return { error: "Invalid custom prices." };
+    for (let guestIndex = 0; guestIndex < rawOverrides.length; guestIndex += 1) {
+      const guestOverrides: unknown = rawOverrides[guestIndex];
+      if (guestOverrides === undefined || guestOverrides === null) continue;
+      if (!isRecord(guestOverrides)) return { error: "Invalid custom prices." };
+      for (const [serviceId, cents] of Object.entries(guestOverrides)) {
+        if (!selections[guestIndex].includes(serviceId)) continue;
+        if (typeof cents !== "number" || !Number.isSafeInteger(cents) || cents < 0 || cents > MAX_AMOUNT_CENTS) return { error: "Invalid custom price." };
+        priceOverrides[guestIndex][serviceId] = cents;
+      }
+    }
+  }
+
   const optionalCents = (value: unknown, label: string): number | undefined | { error: string } => {
     if (value === undefined || value === null) return undefined;
     if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > MAX_AMOUNT_CENTS) return { error: `Invalid ${label}.` };
@@ -169,6 +192,7 @@ export function parseBillInput(body: Record<string, unknown>): BillValidation {
     value: {
       selections,
       addOns: safeAddOns,
+      priceOverrides,
       manualDiscountCents: manualDiscountCents as number | undefined,
       subtotalOverrideCents: subtotalOverrideCents as number | undefined,
       tipChoice: tipChoice as TipChoice,
@@ -182,6 +206,7 @@ export function billRequestPayload(input: BillInput) {
   return {
     serviceIds: input.selections,
     addOns: input.addOns,
+    priceOverrides: input.priceOverrides ?? null,
     manualDiscountCents: input.manualDiscountCents ?? 0,
     subtotalOverrideCents: input.subtotalOverrideCents ?? null,
     tipChoice: input.tipChoice ?? "none",

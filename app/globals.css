@@ -20,7 +20,7 @@
   --font-mono: var(--font-geist-mono);
 }
 
-- { box-sizing: border-box; }
+  * { box-sizing: border-box; }
 html { min-height: 100%; scroll-behavior: smooth; }
 body { min-height: 100%; margin: 0; background: var(--cream); color: var(--ink); font-family: Arial, Helvetica, sans-serif; }
 button, input, select, textarea { font: inherit; }
@@ -1161,7 +1161,14 @@ button { color: inherit; }
  .admin-selected-name { color: #20242a; font-size: 9px; font-weight: 600; overflow-wrap: anywhere; }
  .admin-selected-meta { color: #68717c; font-size: 8px; }
  .admin-selected-price { align-self: start; color: #20242a; font-size: 9px; font-weight: 600; }
- .admin-selected-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+ .admin-selected-price.is-custom { color: #0b6b3a; }
+ .admin-selected-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+ .admin-selected-custom-price { display: inline-flex; align-items: center; gap: 3px; min-height: 24px; padding: 0 8px; border: 1px solid #d5d9de; border-radius: 999px; background: #fff; color: #68717c; font-size: 8px; font-weight: 600; }
+ .admin-selected-custom-price:focus-within { border-color: #20242a; }
+ .admin-selected-custom-price input { width: 56px; min-height: 0; padding: 2px 0; border: 0; background: transparent; color: #20242a; font-size: 9px; font-variant-numeric: tabular-nums; outline: none; -moz-appearance: textfield; appearance: textfield; }
+ .admin-selected-custom-price input::-webkit-outer-spin-button,
+ .admin-selected-custom-price input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+ .admin-selected-custom-price input:disabled { opacity: 0.5; cursor: not-allowed; }
  .admin-selected-services .admin-selected-addon,
  .admin-selected-services .admin-selected-remove { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 3px 9px; border: 1px solid #d5d9de; border-radius: 999px; background: #fff; color: #40464e; font-size: 8px; font-weight: 600; cursor: pointer; }
  .admin-selected-services .admin-selected-addon.is-on { border-color: #20242a; background: #20242a; color: #fff; }

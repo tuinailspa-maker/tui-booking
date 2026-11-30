@@ -34,6 +34,11 @@ export function buildSquareOrder(bill: BillTotals, live: Map<string, SquareServi
   bill.lines.forEach((line, index) => {
     const uid = `tui-${index + 1}`;
     const guestNote = `Guest ${line.guestIndex + 1}`;
+    if (line.priceOverridden) {
+      const name = line.addOnKey ? `${line.nameEn} + ${line.addOnNameEn ?? "Add-on"}` : line.nameEn;
+      lineItems.push({ uid, name, quantity: "1", note: guestNote, base_price_money: cad(line.priceCents) });
+      return;
+    }
     const variation = catalogVariationFor(line, live);
     lineItems.push(variation
       ? { uid, catalog_object_id: variation.variationId, quantity: "1", note: guestNote }
