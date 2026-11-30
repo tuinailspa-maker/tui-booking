@@ -11,6 +11,9 @@
 .table tbody > tr > th, .table tfoot th { padding: 10px 11px; border-bottom: 1px solid #eff0f1; color: #17191c; font-size: 10px; font-weight: 600; text-align: left; }
 .table td { font-variant-numeric: tabular-nums; }
 .openRow > * { background: #f7faf6; }
+.technicianFilter { display: inline-flex; align-items: center; gap: 6px; color: #555c65; font-size: 10px; font-weight: 600; }
+.technicianFilter select { min-height: 34px; max-width: 190px; padding: 0 28px 0 9px; border: 1px solid #d9dde1; border-radius: 6px; background: #fff; color: #17191c; font: 600 11px Arial, sans-serif; }
+.technicianFilter select:focus-visible { outline: 2px solid #264b35; outline-offset: 2px; }
 .rowActions { display: flex; flex-wrap: wrap; gap: 10px; }
 .linkButton { padding: 0; border: 0; background: transparent; color: #264b35; cursor: pointer; font: 600 9px Arial, sans-serif; text-decoration: underline; text-underline-offset: 2px; }
 .linkButton:focus-visible { outline: 2px solid #264b35; outline-offset: 2px; border-radius: 2px; }

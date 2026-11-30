@@ -45,6 +45,8 @@ const COPY = {
     topTech: "Top Technician by Tips",
     none: "—",
     technician: "Technician Name",
+    technicianFilter: "Technician",
+    allTechnicians: "All technicians",
     billCount: "Card Bills Count",
     subtotal: "Total Service Subtotal (Card)",
     tips: "Total Credit Tips",
@@ -91,6 +93,8 @@ const COPY = {
     topTech: "Meilleure technicienne (pourboires)",
     none: "—",
     technician: "Technicienne",
+    technicianFilter: "Technicienne",
+    allTechnicians: "Toutes les techniciennes",
     billCount: "Nombre de factures carte",
     subtotal: "Sous-total services (carte)",
     tips: "Total des pourboires carte",
@@ -180,6 +184,11 @@ function buildRows(records: TipRecord[], roster: string[]): TechnicianRow[] {
   }).sort((left, right) => right.tips - left.tips || left.name.localeCompare(right.name));
 }
 
+function isSlipTechnician(name: string) {
+  const normalized = name.trim();
+  return Boolean(normalized) && normalized.toLowerCase() !== "walk-in" && !/^option(?:\b|\d)/i.test(normalized);
+}
+
 function printHtml(html: string) {
   const frame = document.createElement("iframe");
   frame.setAttribute("aria-hidden", "true");
@@ -226,17 +235,17 @@ function buildSlipHtml(rows: TechnicianRow[], format: "a4" | "58mm", range: { fr
       <header><strong>Tui Nail Spa</strong><span>${t.slipTitle}</span></header>
       <div class="meta"><div><span>${t.technician}</span><b>${escapeHtml(row.name)}</b></div><div><span>${t.period}</span><b>${range.from} → ${range.to}</b></div></div>
       ${body}
-      <div class="totals"><div><span>${t.billCount}</span><b>${row.bills.length}</b></div><div><span>${t.subtotal}</span><b>${money(row.subtotal, lang)}</b></div><div class="grand"><span>${t.tips}</span><b>${money(row.tips, lang)}</b></div></div>
+      <div class="totals"><div><span>${t.tippedBills}</span><b>${row.tippedBills}</b></div><div><span>${t.subtotal}</span><b>${money(row.subtotal, lang)}</b></div><div class="grand"><span>${t.tips}</span><b>${money(row.tips, lang)}</b></div></div>
       <footer><div class="sign">${t.signature}</div><small>${t.printedAt} ${escapeHtml(printed)} · ${t.card}</small></footer>
     </section>`;
   }).join("");
   const css = thermal
-    ? `@page{size:58mm auto;margin:0}html,body{margin:0;padding:0;background:#fff;color:#000}body{width:48mm;padding:1mm 2mm;font:800 12px/1.3 "Courier New",ui-monospace,monospace;font-variant-numeric:tabular-nums;-webkit-print-color-adjust:exact;print-color-adjust:exact}*{color:#000!important;box-sizing:border-box}
-      .slip{padding-bottom:6mm;margin-bottom:4mm;border-bottom:2px dashed #000;break-inside:avoid}header{display:flex;flex-direction:column;align-items:center;gap:2px;padding-bottom:4px;border-bottom:2px solid #000}header strong{font-size:17px;font-weight:900}header span{font-size:12px}
-      .meta{display:grid;gap:3px;padding:5px 0;border-bottom:1px dashed #000}.meta div{display:flex;flex-direction:column}.meta span{font-size:10px}.meta b{font-size:14px;overflow-wrap:anywhere}
-      .line{display:flex;justify-content:space-between;gap:4px;padding:3px 0;border-bottom:1px dotted #000;font-size:11px}.line span{min-width:0;overflow-wrap:anywhere}.line b{flex:0 0 auto;white-space:nowrap}
-      .totals{display:grid;gap:2px;padding-top:5px}.totals div{display:flex;justify-content:space-between;gap:4px;font-size:11px}.totals b{white-space:nowrap}.totals .grand{margin-top:3px;padding-top:4px;border-top:2px solid #000;font-size:15px;font-weight:900}
-      footer{padding-top:14px}.sign{padding-top:16px;border-top:1px solid #000;font-size:10px}footer small{display:block;margin-top:6px;font-size:9px}`
+    ? `@page{size:58mm auto;margin:0}html,body{margin:0;padding:0;background:#fff;color:#000}body{width:48mm;padding:1mm 2mm;font:900 13px/1.25 "Courier New",ui-monospace,monospace;font-variant-numeric:tabular-nums;-webkit-print-color-adjust:exact;print-color-adjust:exact}*{color:#000!important;box-sizing:border-box}
+      .slip{padding:0 0 5mm;margin:0 0 4mm;border-bottom:2px dashed #000;break-inside:avoid}header{display:flex;flex-direction:column;align-items:center;gap:2px;padding:3px 0 5px;border-bottom:2px solid #000;text-align:center}header strong{font-size:19px;font-weight:900}header span{font-size:14px;font-weight:900}
+      .meta{display:grid;gap:4px;padding:6px 0;border-bottom:1px dashed #000}.meta div{display:flex;flex-direction:column;gap:1px}.meta span{font-size:11px;font-weight:900}.meta b{font-size:15px;line-height:1.2;overflow-wrap:anywhere}
+      .line{display:flex;justify-content:space-between;align-items:flex-start;gap:4px;padding:4px 0;border-bottom:1px dotted #000;font-size:12px;line-height:1.25}.line span{min-width:0;overflow-wrap:anywhere}.line b{flex:0 0 auto;white-space:nowrap;font-weight:900}
+      .totals{display:grid;gap:3px;padding-top:6px}.totals div{display:flex;justify-content:space-between;align-items:flex-start;gap:4px;font-size:12px;line-height:1.25}.totals span{min-width:0;overflow-wrap:anywhere}.totals b{flex:0 0 auto;white-space:nowrap;font-weight:900}.totals .grand{margin-top:3px;padding-top:5px;border-top:2px solid #000;font-size:16px;line-height:1.2;font-weight:900}
+      footer{padding-top:12px}.sign{padding-top:14px;border-top:1px solid #000;font-size:11px;font-weight:900;overflow-wrap:anywhere}footer small{display:block;margin-top:6px;font-size:10px;font-weight:900;line-height:1.25}`
     : `@page{size:A4;margin:14mm}html,body{margin:0;background:#fff;color:#111}body{font:12px/1.45 Arial,Helvetica,sans-serif;font-variant-numeric:tabular-nums}*{box-sizing:border-box}
       .slip{break-after:page;padding-bottom:8mm}.slip:last-child{break-after:auto}header{display:flex;justify-content:space-between;align-items:baseline;padding-bottom:8px;border-bottom:2px solid #111}header strong{font-size:20px}header span{font-size:14px;font-weight:700}
       .meta{display:flex;gap:40px;padding:12px 0}.meta div{display:flex;flex-direction:column}.meta span{color:#555;font-size:10px;text-transform:uppercase;letter-spacing:.04em}.meta b{font-size:15px}
@@ -263,6 +272,7 @@ function exportCsv(rows: TechnicianRow[], range: { from: string; to: string }, l
 export function TechnicianTipsSummary({ technicians = [] }: { technicians?: string[] }) {
   const [lang, setLang] = useState<Lang>("en");
   const [period, setPeriod] = useState<Period>("currentPay");
+  const [selectedTechnician, setSelectedTechnician] = useState<string | null>(null);
   const [customFrom, setCustomFrom] = useState(montrealToday);
   const [customTo, setCustomTo] = useState(montrealToday);
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -275,11 +285,15 @@ export function TechnicianTipsSummary({ technicians = [] }: { technicians?: stri
   const isStaff = tips.data?.role === "staff";
   const roster = useMemo(() => isStaff ? [tips.data?.viewer ?? ""] : technicians.filter((name) => name && name !== "Walk-in" && !/^Option\s/i.test(name)), [isStaff, tips.data?.viewer, technicians]);
   const rows = useMemo(() => buildRows(records, roster), [records, roster]);
-  const totalTips = sumCents(rows.map((row) => row.tips));
-  const totalSubtotal = sumCents(rows.map((row) => row.subtotal));
-  const totalBills = rows.reduce((sum, row) => sum + row.bills.length, 0);
-  const totalTipped = rows.reduce((sum, row) => sum + row.tippedBills, 0);
-  const top = rows[0] && rows[0].tips > 0 ? rows[0] : null;
+  const technicianOptions = rows.filter((row) => isSlipTechnician(row.name)).map((row) => row.name);
+  const activeTechnician = selectedTechnician && technicianOptions.includes(selectedTechnician) ? selectedTechnician : null;
+  const reportRows = activeTechnician ? rows.filter((row) => row.name === activeTechnician) : rows;
+  const slipRows = reportRows.filter((row) => isSlipTechnician(row.name));
+  const totalTips = sumCents(reportRows.map((row) => row.tips));
+  const totalSubtotal = sumCents(reportRows.map((row) => row.subtotal));
+  const totalBills = reportRows.reduce((sum, row) => sum + row.bills.length, 0);
+  const totalTipped = reportRows.reduce((sum, row) => sum + row.tippedBills, 0);
+  const top = reportRows[0] && reportRows[0].tips > 0 ? reportRows[0] : null;
   const periods: Array<{ id: Period; label: string }> = [
     { id: "thisWeek", label: t.thisWeek },
     { id: "lastWeek", label: t.lastWeek },
@@ -295,13 +309,14 @@ export function TechnicianTipsSummary({ technicians = [] }: { technicians?: stri
         <div className={styles.lang} role="group" aria-label={t.language}>
           {(["en", "fr"] as const).map((option) => <button key={option} type="button" aria-pressed={lang === option} className={lang === option ? styles.langActive : undefined} onClick={() => setLang(option)}>{option.toUpperCase()}</button>)}
         </div>
-        <button type="button" className="admin-secondary-button" onClick={() => printHtml(buildSlipHtml(rows, "a4", range, lang))} disabled={!rows.length}>{t.printA4}</button>
-        <button type="button" className="admin-secondary-button" onClick={() => print58mm(buildSlipHtml(rows, "58mm", range, lang))} disabled={!rows.length}>{t.print58}</button>
-        <button type="button" className="admin-primary-button" onClick={() => exportCsv(rows, range, lang)} disabled={!rows.length}>{t.exportCsv}</button>
+        <button type="button" className="admin-secondary-button" onClick={() => printHtml(buildSlipHtml(reportRows, "a4", range, lang))} disabled={!reportRows.length}>{t.printA4}</button>
+        <button type="button" className="admin-secondary-button" onClick={() => print58mm(buildSlipHtml(slipRows, "58mm", range, lang))} disabled={!slipRows.length}>{t.print58}</button>
+        <button type="button" className="admin-primary-button" onClick={() => exportCsv(reportRows, range, lang)} disabled={!reportRows.length}>{t.exportCsv}</button>
       </div>
     </div>
 
-    <div className="reports-filters" role="group" aria-label={t.period}>
+    <div className="reports-filters" role="group" aria-label={`${t.technicianFilter} · ${t.period}`}>
+      <label className={styles.technicianFilter}>{t.technicianFilter}<select value={activeTechnician ?? ""} onChange={(event) => setSelectedTechnician(event.target.value || null)}><option value="">{t.allTechnicians}</option>{technicianOptions.map((name) => <option key={name} value={name}>{name}</option>)}</select></label>
       {periods.map((option) => <button key={option.id} type="button" className={period === option.id ? "is-active" : ""} aria-pressed={period === option.id} onClick={() => setPeriod(option.id)}>{option.label}</button>)}
       {period === "custom" && <div className="reports-custom-range"><label>{t.from}<input type="date" value={customFrom} max={customTo || undefined} onChange={(event) => setCustomFrom(event.target.value)} /></label><label>{t.to}<input type="date" value={customTo} min={customFrom || undefined} onChange={(event) => setCustomTo(event.target.value)} /></label></div>}
       <span className="reports-range-label">{range.from} — {range.to}</span>
@@ -320,8 +335,8 @@ export function TechnicianTipsSummary({ technicians = [] }: { technicians?: stri
         <thead><tr><th scope="col">{t.technician}</th><th scope="col">{t.billCount}</th><th scope="col">{t.subtotal}</th><th scope="col">{t.tips}</th><th scope="col">{t.action}</th></tr></thead>
         <tbody>
           {tips.isLoading && <tr><td colSpan={5}>{t.loading}</td></tr>}
-          {!tips.isLoading && rows.length === 0 && <tr><td colSpan={5}>{t.empty}</td></tr>}
-          {rows.map((row) => {
+          {!tips.isLoading && reportRows.length === 0 && <tr><td colSpan={5}>{t.empty}</td></tr>}
+          {reportRows.map((row) => {
             const open = expanded === row.name;
             const detailId = `tips-detail-${row.name.replace(/\W+/g, "-")}`;
             return <Fragment key={row.name}>
@@ -332,7 +347,7 @@ export function TechnicianTipsSummary({ technicians = [] }: { technicians?: stri
                 <td><b>{money(row.tips, lang)}</b></td>
                 <td><div className={styles.rowActions}>
                   <button type="button" className={styles.linkButton} aria-expanded={open} aria-controls={detailId} onClick={() => setExpanded(open ? null : row.name)}>{open ? t.hideDetails : t.viewDetails}</button>
-                  <button type="button" className={styles.linkButton} onClick={() => print58mm(buildSlipHtml([row], "58mm", range, lang))}>{t.printSlip} 58mm</button>
+                  {isSlipTechnician(row.name) && <button type="button" className={styles.linkButton} onClick={() => print58mm(buildSlipHtml([row], "58mm", range, lang))}>{t.printSlip} 58mm</button>}
                   <button type="button" className={styles.linkButton} onClick={() => printHtml(buildSlipHtml([row], "a4", range, lang))}>A4</button>
                 </div></td>
               </tr>
@@ -352,7 +367,7 @@ export function TechnicianTipsSummary({ technicians = [] }: { technicians?: stri
             </Fragment>;
           })}
         </tbody>
-        {rows.length > 0 && <tfoot><tr className={styles.grandRow}><th scope="row">{t.grandTotal}</th><td>{totalBills}</td><td>{money(totalSubtotal, lang)}</td><td><b>{money(totalTips, lang)}</b></td><td /></tr></tfoot>}
+        {reportRows.length > 0 && <tfoot><tr className={styles.grandRow}><th scope="row">{t.grandTotal}</th><td>{totalBills}</td><td>{money(totalSubtotal, lang)}</td><td><b>{money(totalTips, lang)}</b></td><td /></tr></tfoot>}
       </table>
     </div>
   </section>;
