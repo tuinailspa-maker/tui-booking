@@ -253,6 +253,10 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
       box-sizing: border-box;
       word-break: normal;
       overflow-wrap: break-word;
+      color: #000000 !important;
+      border-color: #000000 !important;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
     }
     html, body {
       width: 384px;
@@ -267,8 +271,8 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
     }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
-      font-size: 16px;
-      font-weight: 700;
+      font-size: 17px;
+      font-weight: 800;
       line-height: 1.3;
     }
     .receipt {
@@ -292,14 +296,14 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
     }
     .brand-title {
       font-size: 24px;
-      font-weight: 900;
+      font-weight: 800;
       line-height: 1.2;
       color: #000000;
     }
     .order-code {
       margin-top: 2px;
-      font-size: 15px;
-      font-weight: 700;
+      font-size: 16px;
+      font-weight: 800;
       line-height: 1.25;
       color: #000000;
       font-variant-numeric: tabular-nums;
@@ -308,8 +312,8 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
       flex: 0 0 auto;
       text-align: right;
       white-space: nowrap;
-      font-size: 15px;
-      font-weight: 700;
+      font-size: 16px;
+      font-weight: 800;
       line-height: 1.25;
       color: #000000;
       font-variant-numeric: tabular-nums;
@@ -320,7 +324,7 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
     }
     .addr small {
       display: block;
-      font-size: 14px;
+      font-size: 15px;
       font-weight: 700;
       line-height: 1.3;
       color: #000000;
@@ -332,15 +336,15 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
     }
     .guest-name {
       font-size: 22px;
-      font-weight: 900;
+      font-weight: 800;
       line-height: 1.2;
       color: #000000;
     }
     .meta {
       margin-top: 2px;
       margin-bottom: 8px;
-      font-size: 15px;
-      font-weight: 700;
+      font-size: 16px;
+      font-weight: 800;
       color: #000000;
     }
     .item {
@@ -359,23 +363,25 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
     .item-left {
       flex: 1 1 auto;
       min-width: 0;
+      word-break: normal;
+      overflow-wrap: normal;
     }
     .item-title {
-      font-size: 21px;
-      font-weight: 900;
+      font-size: 22px;
+      font-weight: 800;
       line-height: 1.25;
       color: #000000;
     }
     .item-addon {
       margin-top: 2px;
-      font-size: 17px;
+      font-size: 18px;
       font-weight: 800;
       line-height: 1.25;
       color: #000000;
     }
     .item-meta {
       margin-top: 2px;
-      font-size: 15px;
+      font-size: 16px;
       font-weight: 700;
       line-height: 1.25;
       color: #000000;
@@ -384,8 +390,8 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
       flex: 0 0 auto;
       white-space: nowrap;
       text-align: right;
-      font-size: 21px;
-      font-weight: 900;
+      font-size: 22px;
+      font-weight: 800;
       line-height: 1.25;
       color: #000000;
       font-variant-numeric: tabular-nums;
@@ -399,14 +405,16 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
       align-items: baseline;
       gap: 12px;
       margin: 4px 0;
-      font-size: 17px;
-      font-weight: 700;
+      font-size: 18px;
+      font-weight: 800;
       color: #000000;
     }
     .row span {
       flex: 1 1 auto;
       min-width: 0;
       line-height: 1.25;
+      word-break: normal;
+      overflow-wrap: normal;
     }
     .row b {
       flex: 0 0 auto;
@@ -417,18 +425,18 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
       margin-top: 8px;
       padding-top: 8px;
       border-top: 2px solid #000000;
-      font-size: 23px;
-      font-weight: 900;
+      font-size: 24px;
+      font-weight: 800;
     }
     .grand span, .grand b {
-      font-size: 23px;
-      font-weight: 900;
+      font-size: 24px;
+      font-weight: 800;
     }
     .meta-line {
       margin-top: 8px;
       padding-top: 8px;
       border-top: 1px dashed #000000;
-      font-size: 14px;
+      font-size: 15px;
       font-weight: 700;
       line-height: 1.3;
       color: #000000;
@@ -436,8 +444,8 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
     .thanks {
       margin-top: 10px;
       text-align: center;
-      font-size: 15px;
-      font-weight: 900;
+      font-size: 16px;
+      font-weight: 800;
       line-height: 1.3;
       color: #000000;
     }
@@ -448,7 +456,7 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
     }
     .policy {
       text-align: left;
-      font-size: 13px;
+      font-size: 14px;
       font-weight: 700;
       line-height: 1.3;
       color: #000000;
