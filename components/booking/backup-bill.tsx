@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { openAppUrl, printReturnUrl } from "@/lib/print-return";
 import { billRequestPayload, calculateBill, centsToDollars, TIP_CHOICES, type BillInput, type TipChoice } from "@/data/billing";
-import { allServices, selectedServiceDuration, selectedServicePrice, serviceById, serviceDisplayName, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
+import { selectedServiceDuration, selectedServicePrice, serviceById, serviceDisplayName, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
 import type { SquarePaymentSummary } from "@/data/squarePayment";
 import type { Language } from "./copy";
 
@@ -57,9 +57,7 @@ const labels = {
     customLabel: "Custom tip amount",
     empty: "No services selected.",
     date: "Date",
-    catalog: "Internal service menu",
-    catalogSearch: "Search internal services",
-    squareReference: "Square booking reference only — select services from the internal menu below",
+    squareReference: "Square booking reference only",
     currencyLocale: "en-CA",
   },
   fr: {
@@ -85,9 +83,7 @@ const labels = {
     customLabel: "Montant du pourboire",
     empty: "Aucun service sélectionné.",
     date: "Date",
-    catalog: "Menu de services interne",
-    catalogSearch: "Rechercher dans les services internes",
-    squareReference: "Référence du rendez-vous Square uniquement — choisissez les services dans le menu interne ci-dessous",
+    squareReference: "Référence du rendez-vous Square uniquement",
     currencyLocale: "fr-CA",
   },
 };
@@ -466,7 +462,6 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
   const [squareSyncBusy, setSquareSyncBusy] = useState(false);
   const [squareSyncMessage, setSquareSyncMessage] = useState("");
   const titleId = useId();
-  const catalogSearchId = useId();
   const [receiptLanguage, setReceiptLanguage] = useState<Language>(language);
   const [tipChoice, setTipChoice] = useState<TipChoice>(() => squarePayment && squarePayment.tipCents > 0 ? "custom" : "none");
   const [customTip, setCustomTip] = useState(() => squarePayment && squarePayment.tipCents > 0 ? (squarePayment.tipCents / 100).toFixed(2) : "");
@@ -490,7 +485,6 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
   const [openDrawer, setOpenDrawer] = useState(false);
   const [checkoutError, setCheckoutError] = useState("");
   const [copied, setCopied] = useState(false);
-  const [catalogSearch, setCatalogSearch] = useState("");
   const [activeBillGuest, setActiveBillGuest] = useState(0);
   const [localSelections, setLocalSelections] = useState(() => selections.map((ids) => [...ids]));
   const [localServiceAddOns, setLocalServiceAddOns] = useState(() => serviceAddOns.map((items) => ({ ...items })));
@@ -537,7 +531,6 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
 
   const currentSelections = billSelections[activeBillGuest] ?? [];
   const currentAddOns = billServiceAddOns[activeBillGuest] ?? {};
-  const visibleServices = allServices.filter((service) => serviceDisplayName(service, receiptLanguage).toLowerCase().includes(catalogSearch.toLowerCase()));
   const guests = billSelections.map((ids, guestIndex) => ids.flatMap((id) => {
     const service = serviceById.get(id);
     if (!service) return [];
