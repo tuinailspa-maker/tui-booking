@@ -171,7 +171,7 @@ function sumCents(values: number[]) {
 
 function buildRows(records: TipRecord[], roster: string[]): TechnicianRow[] {
   const cardBills = records.filter((record) => record.paymentMethod === "Card");
-  const names = Array.from(new Set([...roster, ...cardBills.map((record) => record.technician)])).filter((name) => isSlipTechnician(name.trim()));
+  const names = Array.from(new Set([...roster, ...records.map((record) => record.technician)])).filter((name) => isSlipTechnician(name.trim()));
   return names.map((name) => {
     const bills = cardBills.filter((record) => record.technician === name);
     return {
@@ -186,7 +186,7 @@ function buildRows(records: TipRecord[], roster: string[]): TechnicianRow[] {
 
 function isSlipTechnician(name: string) {
   const normalized = name.trim();
-  return Boolean(normalized) && normalized.toLowerCase() !== "walk-in" && !/^option(?:\b|\d)/i.test(normalized);
+  return Boolean(normalized) && normalized.toLowerCase() !== "walk-in";
 }
 
 function printHtml(html: string) {
@@ -226,7 +226,7 @@ function buildSlipHtml(rows: TechnicianRow[], format: "a4" | "58mm", range: { fr
   const thermal = format === "58mm";
   const slips = rows.map((row) => {
     const lines = row.bills.map((bill) => thermal
-      ? `<div class="line"><span class="line-info"><span class="line-date">${escapeHtml(dateTime(bill.transactedAt, lang))}</span><span class="line-guest">${escapeHtml(bill.guestName)}</span></span><b>${money(Number(bill.tipAmount), lang)}</b></div>`
+      ? `<div class="line"><span class="line-info"><span class="line-date">${escapeHtml(dateTime(bill.transactedAt, lang))}</span><span class="line-guest">${escapeHtml(bill.guestName)}</span><span class="line-services">${escapeHtml(bill.services.map((service) => service.name).join(", ") || "Service")}</span><span class="line-sales">${t.serviceAmount}: ${money(Number(bill.serviceSubtotal), lang)}</span></span><b>${money(Number(bill.tipAmount), lang)}</b></div>`
       : `<tr><td>${escapeHtml(dateTime(bill.transactedAt, lang))}</td><td>${escapeHtml(bill.guestName)}</td><td>${escapeHtml(bill.services.map((service) => service.name).join(", "))}</td><td class="num">${money(Number(bill.serviceSubtotal), lang)}</td><td class="num">${money(Number(bill.tipAmount), lang)}</td></tr>`).join("");
     const body = thermal
       ? `${lines || `<p class="empty">${t.empty}</p>`}`
@@ -235,7 +235,7 @@ function buildSlipHtml(rows: TechnicianRow[], format: "a4" | "58mm", range: { fr
       <header><strong>Tui Nail Spa</strong><span>${t.slipTitle}</span></header>
       <div class="meta"><div><span>${t.technician}</span><b>${escapeHtml(row.name)}</b></div><div><span>${t.period}</span><b>${range.from} → ${range.to}</b></div></div>
       ${body}
-      <div class="totals"><div class="row"><span>${t.billCount}</span><b>${row.bills.length}</b></div><div class="row"><span>${t.tippedBills}</span><b>${row.tippedBills}</b></div><div class="row"><span>${t.subtotal}</span><b>${money(row.subtotal, lang)}</b></div><div class="row grand"><span>${t.tips}</span><b>${money(row.tips, lang)}</b></div></div>
+      <div class="totals"><div class="row"><span>${t.billCount}</span><b>${row.bills.length}</b></div><div class="row"><span>${t.tippedBills}</span><b>${row.tippedBills}</b></div><div class="row"><span>${t.subtotal}</span><b>${money(row.subtotal, lang)}</b></div><div class="row"><span>${t.tips}</span><b>${money(row.tips, lang)}</b></div><div class="row grand"><span>${t.serviceAmount} + ${t.tips}</span><b>${money(row.subtotal + row.tips, lang)}</b></div></div>
       <footer><div class="sign">${t.signature}</div><small>${t.printedAt} ${escapeHtml(printed)} · ${t.card}</small></footer>
     </section>`;
   }).join("");
@@ -243,7 +243,7 @@ function buildSlipHtml(rows: TechnicianRow[], format: "a4" | "58mm", range: { fr
     ? `@page{size:58mm auto;margin:0}*{box-sizing:border-box;word-break:normal;overflow-wrap:break-word;color:#000000}html,body{width:384px;max-width:384px;margin:0;padding:0;background:#ffffff;color:#000000;-webkit-text-size-adjust:none;-webkit-print-color-adjust:exact;print-color-adjust:exact}body{font-family:-apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif;font-size:14px;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums}#star-mpop-receipt{width:384px;max-width:384px;margin:0;padding:10px 10px 12px 6px}.slip{padding:0 0 12px;break-inside:avoid}
       header{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;text-align:left;padding-bottom:6px;border-bottom:1px dashed #000000}header strong{font-size:18px;font-weight:900;line-height:1.2;color:#000000}header span{max-width:52%;text-align:right;font-size:16px;font-weight:800;line-height:1.25;color:#000000}
       .meta{padding:6px 0;border-bottom:1px dashed #000000}.meta div{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:4px 0}.meta span{flex:1 1 auto;min-width:0;font-size:14px;font-weight:700;line-height:1.25;color:#000000}.meta b{flex:0 1 auto;text-align:right;font-size:14px;font-weight:800;line-height:1.25;color:#000000;overflow-wrap:anywhere}
-      .line{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin:8px 0;padding-bottom:6px;border-bottom:1px dotted #000000}.line-info{flex:1 1 auto;min-width:0}.line-date{display:block;white-space:nowrap;font-size:14px;font-weight:700;line-height:1.3;color:#000000;font-variant-numeric:tabular-nums}.line-guest{display:block;margin-top:2px;font-size:13px;font-weight:700;line-height:1.3;color:#000000;overflow-wrap:anywhere}.line b{flex:0 0 auto;white-space:nowrap;text-align:right;font-size:16px;font-weight:900;line-height:1.25;color:#000000;font-variant-numeric:tabular-nums}
+      .line{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;margin:8px 0;padding-bottom:6px;border-bottom:1px dotted #000000}.line-info{flex:1 1 auto;min-width:0}.line-date{display:block;white-space:nowrap;font-size:14px;font-weight:700;line-height:1.3;color:#000000;font-variant-numeric:tabular-nums}.line-guest{display:block;margin-top:2px;font-size:13px;font-weight:700;line-height:1.3;color:#000000;overflow-wrap:anywhere}.line-services,.line-sales{display:block;margin-top:2px;font-size:12px;font-weight:600;line-height:1.25;color:#000000;overflow-wrap:anywhere}.line b{flex:0 0 auto;white-space:nowrap;text-align:right;font-size:16px;font-weight:900;line-height:1.25;color:#000000;font-variant-numeric:tabular-nums}
       .empty{margin:8px 0;font-size:14px;font-weight:700;line-height:1.3;color:#000000}.totals{padding-top:8px;border-top:1px solid #000000}.row{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:4px 0;font-size:14px;font-weight:700;line-height:1.25;color:#000000}.row span{flex:1 1 auto;min-width:0}.row b{flex:0 0 auto;white-space:nowrap;text-align:right;font-size:16px;font-weight:800;font-variant-numeric:tabular-nums}.grand{margin-top:8px;padding-top:8px;border-top:2px solid #000000;font-size:18px;font-weight:900}.grand span,.grand b{font-size:18px;font-weight:900}
       footer{padding-top:8px;border-top:1px dashed #000000;margin-top:8px}.sign{font-size:14px;font-weight:700;line-height:1.3;color:#000000}footer small{display:block;margin-top:6px;font-size:13px;font-weight:700;line-height:1.3;color:#000000}@media print{html,body{width:384px;max-width:384px}#star-mpop-receipt{width:384px;max-width:384px}}`
     : `@page{size:A4;margin:14mm}html,body{margin:0;background:#fff;color:#111}body{font:12px/1.45 Arial,Helvetica,sans-serif;font-variant-numeric:tabular-nums}*{box-sizing:border-box}
@@ -283,7 +283,7 @@ export function TechnicianTipsSummary({ technicians = [] }: { technicians?: stri
   const tips = useSWR<TipsPayload>(validRange ? `/api/admin/reports?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}` : null, fetcher, { revalidateOnFocus: false });
   const records = tips.data?.records ?? EMPTY;
   const isStaff = tips.data?.role === "staff";
-  const roster = useMemo(() => isStaff ? [tips.data?.viewer ?? ""] : technicians.filter((name) => name && name !== "Walk-in" && !/^Option\s/i.test(name)), [isStaff, tips.data?.viewer, technicians]);
+  const roster = useMemo(() => isStaff ? [tips.data?.viewer ?? ""] : technicians.filter((name) => name && name !== "Walk-in"), [isStaff, tips.data?.viewer, technicians]);
   const rows = useMemo(() => buildRows(records, roster), [records, roster]);
   const technicianOptions = rows.filter((row) => isSlipTechnician(row.name)).map((row) => row.name);
   const activeTechnician = selectedTechnician && technicianOptions.includes(selectedTechnician) ? selectedTechnician : null;
