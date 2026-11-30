@@ -3,6 +3,8 @@ export type SquarePaymentSummary = {
   orderId: string;
   paidAt: string;
   paymentMethod: "Card" | "Cash";
+  cardBrand?: string;
+  cardLast4?: string;
   subtotalCents: number;
   discountCents: number;
   tpsCents: number;
