@@ -2,6 +2,7 @@
 
 import { Fragment, useMemo, useState } from "react";
 import useSWR from "swr";
+import { openAppUrl, printReturnUrl } from "@/lib/print-return";
 import styles from "./technician-tips-summary.module.css";
 
 type TipRecord = {
@@ -195,6 +196,21 @@ function printHtml(html: string) {
   setTimeout(() => { win.focus(); win.print(); setTimeout(() => frame.isConnected && frame.remove(), 60_000); }, 150);
 }
 
+function isIOSDevice() {
+  return /iPad|iPhone|iPod/.test(navigator.userAgent)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+function print58mm(html: string) {
+  if (!isIOSDevice()) {
+    printHtml(html);
+    return;
+  }
+
+  const back = encodeURIComponent(printReturnUrl());
+  openAppUrl(`starpassprnt://v1/print/nopreview?size=2&drawer=off&html=${encodeURIComponent(html)}&back=${back}`);
+}
+
 function buildSlipHtml(rows: TechnicianRow[], format: "a4" | "58mm", range: { from: string; to: string }, lang: Lang) {
   const t = COPY[lang];
   const printed = dateTime(new Date().toISOString(), lang);
@@ -227,7 +243,7 @@ function buildSlipHtml(rows: TechnicianRow[], format: "a4" | "58mm", range: { fr
       table{width:100%;border-collapse:collapse;margin-top:4px}th,td{padding:7px 8px;border-bottom:1px solid #ddd;text-align:left;vertical-align:top}th{background:#f3f4f3;font-size:10px;text-transform:uppercase;letter-spacing:.03em}.num{text-align:right;white-space:nowrap}tr{break-inside:avoid}
       .totals{display:grid;gap:4px;width:300px;margin:14px 0 0 auto}.totals div{display:flex;justify-content:space-between}.totals .grand{padding-top:6px;border-top:2px solid #111;font-size:16px;font-weight:700}
       footer{display:flex;justify-content:space-between;align-items:flex-end;margin-top:40px}.sign{width:260px;padding-top:6px;border-top:1px solid #111;font-size:11px}footer small{color:#555}`;
-  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><title>${t.slipTitle} ${range.from} – ${range.to}</title><style>${css}</style></head><body>${slips}</body></html>`;
+  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${t.slipTitle} ${range.from} – ${range.to}</title><style>${css}</style></head><body><main id="star-mpop-receipt">${slips}</main></body></html>`;
 }
 
 function exportCsv(rows: TechnicianRow[], range: { from: string; to: string }, lang: Lang) {
@@ -280,7 +296,7 @@ export function TechnicianTipsSummary({ technicians = [] }: { technicians?: stri
           {(["en", "fr"] as const).map((option) => <button key={option} type="button" aria-pressed={lang === option} className={lang === option ? styles.langActive : undefined} onClick={() => setLang(option)}>{option.toUpperCase()}</button>)}
         </div>
         <button type="button" className="admin-secondary-button" onClick={() => printHtml(buildSlipHtml(rows, "a4", range, lang))} disabled={!rows.length}>{t.printA4}</button>
-        <button type="button" className="admin-secondary-button" onClick={() => printHtml(buildSlipHtml(rows, "58mm", range, lang))} disabled={!rows.length}>{t.print58}</button>
+        <button type="button" className="admin-secondary-button" onClick={() => print58mm(buildSlipHtml(rows, "58mm", range, lang))} disabled={!rows.length}>{t.print58}</button>
         <button type="button" className="admin-primary-button" onClick={() => exportCsv(rows, range, lang)} disabled={!rows.length}>{t.exportCsv}</button>
       </div>
     </div>
@@ -316,7 +332,7 @@ export function TechnicianTipsSummary({ technicians = [] }: { technicians?: stri
                 <td><b>{money(row.tips, lang)}</b></td>
                 <td><div className={styles.rowActions}>
                   <button type="button" className={styles.linkButton} aria-expanded={open} aria-controls={detailId} onClick={() => setExpanded(open ? null : row.name)}>{open ? t.hideDetails : t.viewDetails}</button>
-                  <button type="button" className={styles.linkButton} onClick={() => printHtml(buildSlipHtml([row], "58mm", range, lang))}>{t.printSlip} 58mm</button>
+                  <button type="button" className={styles.linkButton} onClick={() => print58mm(buildSlipHtml([row], "58mm", range, lang))}>{t.printSlip} 58mm</button>
                   <button type="button" className={styles.linkButton} onClick={() => printHtml(buildSlipHtml([row], "a4", range, lang))}>A4</button>
                 </div></td>
               </tr>
