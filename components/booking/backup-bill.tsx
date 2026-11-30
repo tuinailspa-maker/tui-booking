@@ -433,6 +433,14 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
       line-height: 1.3;
       color: #000000;
     }
+    .thanks {
+      margin-top: 10px;
+      text-align: center;
+      font-size: 15px;
+      font-weight: 900;
+      line-height: 1.3;
+      color: #000000;
+    }
     .footer {
       padding-top: 8px;
       border-top: 1px dashed #000000;
@@ -469,6 +477,7 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
       <div class="row grand"><span>${escapeHtml(copy.total)}</span><b>${money(receiptData.grandTotal)}</b></div>
     </section>
     <div class="meta-line">${escapeHtml(receiptData.paymentInfo)}</div>
+    <div class="thanks">NOUS APPRÉCIONS VOS AFFAIRES !<br>WE APPRECIATE YOUR BUSINESS !</div>
     <footer class="footer">
       <div class="policy">${copy.policyFr}<br><br>${copy.policyEn}</div>
     </footer>
@@ -833,12 +842,25 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
     return `${label} ${index + 1} · ${receiptLanguage === "en" ? "with" : "avec"} ${client}`;
   }
 
+  const receiptPaymentLabel = (() => {
+    if (squarePayment) {
+      if (squarePayment.paymentMethod === "Cash") return "Cash / Comptant";
+      const brand = squarePayment.cardBrand ? squarePayment.cardBrand.replaceAll("_", " ") : "";
+      const last4 = squarePayment.cardLast4 ? `•••• ${squarePayment.cardLast4}` : "";
+      return [brand, last4].filter(Boolean).join(" ") || "Card / Carte";
+    }
+    const detail = paymentAuth.trim();
+    const base = paymentMethod === "Cash" ? "Cash / Comptant" : paymentMethod === "Interac" ? "Interac" : "Card / Carte";
+    if (!detail) return base;
+    return /^\d{4}$/.test(detail) ? `${base} •••• ${detail}` : `${base} · ${detail}`;
+  })();
+
   const receiptData: StarReceiptData = {
     dateTime: paymentTimestamp ? `${paymentTimestamp.date} ${paymentTimestamp.time}` : formatReceiptTimestamp(receiptDate, time),
     paidDate: paymentTimestamp?.date,
     paidTime: paymentTimestamp?.time,
     orderCode: receiptCode,
-    paymentInfo: `${paymentMethod}${paymentAuth ? ` · Auth ${paymentAuth}` : ""}`,
+    paymentInfo: receiptPaymentLabel,
     customerName,
     customerPhone,
     guests: guests.map((items, index) => ({
@@ -909,11 +931,12 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
       `${text.grandTotal}: ${money(grandTotal)}`,
       "",
       "www.tuinailspa.ca | Instagram @tuinailspa | Facebook Tui Nail Spa",
+      "NOUS APPRÉCIONS VOS AFFAIRES !",
+      "WE APPRECIATE YOUR BUSINESS !",
+      "",
       "Politique de retour / Return Policy:",
       RETURN_POLICY_FR,
       RETURN_POLICY_EN,
-      "Nous apprécions vos affaires!",
-      "We appreciate your business!",
     ];
     await navigator.clipboard.writeText(lines.join("\n"));
     setCopied(true);
@@ -993,7 +1016,8 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
               <div className="print-receipt-row"><span>Tip</span><strong>{money(tipAmount)}</strong></div>
               <div className="print-receipt-row print-receipt-grand"><strong>Total</strong><strong>{money(grandTotal)}</strong></div>
             </section>
-            <div className="print-receipt-payment">{paymentMethod}{paymentAuth ? ` · Auth ${paymentAuth}` : ""}</div>
+            <div className="print-receipt-payment">{receiptPaymentLabel}</div>
+            <div className="print-receipt-thanks">NOUS APPRÉCIONS VOS AFFAIRES !<br />WE APPRECIATE YOUR BUSINESS !</div>
             <footer className="print-receipt-footer">
               <p>{RETURN_POLICY_FR}</p><p>{RETURN_POLICY_EN}</p>
             </footer>

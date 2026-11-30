@@ -39,7 +39,7 @@ type SquareOrder = {
   line_items?: { catalog_object_id?: string; name?: string; variation_name?: string; quantity?: string; base_price_money?: SquareMoney }[];
   taxes?: { percentage?: string; applied_money?: SquareMoney }[];
   service_charges?: { name?: string; applied_money?: SquareMoney; total_money?: SquareMoney }[];
-  tenders?: { type?: string; customer_id?: string; tip_money?: SquareMoney }[];
+  tenders?: { type?: string; customer_id?: string; tip_money?: SquareMoney; card_details?: { card?: { card_brand?: string; last_4?: string } } }[];
   total_money?: SquareMoney;
   total_tax_money?: SquareMoney;
   total_tip_money?: SquareMoney;
@@ -354,10 +354,13 @@ function summarizeOrder(order: SquareOrder, paymentTipCents?: number): SquarePay
   let { tpsCents, tvqCents } = tpsApplied && tvqApplied ? { tpsCents: amountOf(tpsApplied), tvqCents: amountOf(tvqApplied) } : taxCents(subtotalCents);
   if (tpsCents + tvqCents !== taxTotalCents) tvqCents = Math.max(0, taxTotalCents - tpsCents);
   const tenderTypes = new Set((order.tenders ?? []).map((tender) => tender.type));
+  const cardTender = (order.tenders ?? []).find((tender) => tender.card_details?.card)?.card_details?.card;
   return {
     orderId: order.id,
     paidAt: order.closed_at ?? order.updated_at ?? order.created_at ?? new Date().toISOString(),
     paymentMethod: tenderTypes.has("CASH") && !tenderTypes.has("CARD") ? "Cash" : "Card",
+    ...(cardTender?.card_brand ? { cardBrand: cardTender.card_brand } : {}),
+    ...(cardTender?.last_4 ? { cardLast4: cardTender.last_4 } : {}),
     subtotalCents,
     discountCents: amountOf(order.total_discount_money),
     tpsCents,
