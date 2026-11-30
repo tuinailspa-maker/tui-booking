@@ -940,48 +940,6 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
             <ul>{squareServiceReference.map((service, index) => <li key={`${service}-${index}`}>{service}</li>)}</ul>
           </aside>}
 
-          <section className="bill-catalog" aria-labelledby={`${titleId}-catalog-title`}>
-            <div className="bill-catalog-heading"><h3 id={`${titleId}-catalog-title`}>{text.catalog}</h3>{billSelections.length > 1 && <div className="bill-catalog-guests" role="group" aria-label={receiptLanguage === "en" ? "Choose guest" : "Choisir un client"}>
-              {billSelections.map((_, index) => <button key={index} type="button" aria-pressed={activeBillGuest === index} onClick={() => setActiveBillGuest(index)}>{text.guest} {index + 1}</button>)}
-            </div>}</div>
-            <label className="bill-catalog-search" htmlFor={catalogSearchId}>{text.catalogSearch}<input id={catalogSearchId} type="search" value={catalogSearch} onChange={(event) => setCatalogSearch(event.target.value)} /></label>
-            <div className="bill-catalog-list">
-              {visibleServices.map((service) => {
-                const selected = currentSelections.includes(service.id);
-                const addOnKey = currentAddOns[service.id] ?? "";
-                const defaultPrice = selectedServicePrice(service, addOnKey);
-                const effectivePrice = itemEffectivePrice(activeBillGuest, service.id, addOnKey);
-                const customPriceRaw = itemPriceOverrides[overrideKey(activeBillGuest, service.id)] ?? "";
-                return <article className="bill-catalog-item" key={service.id}>
-                  <button type="button" aria-pressed={selected} onClick={() => toggleBillService(service.id)}>
-                    <span>{serviceDisplayName(service, receiptLanguage)}</span><strong>{money(effectivePrice)}</strong>
-                  </button>
-                  {selected && (
-                    <label>
-                      {receiptLanguage === "en" ? "Custom price for this bill" : "Prix modifié pour ce reçu"}
-                      <span className="bill-custom-input">
-                        <span aria-hidden="true">$</span>
-                        <input
-                          type="text"
-                          inputMode="decimal"
-                          value={customPriceRaw}
-                          placeholder={defaultPrice.toFixed(2)}
-                          onChange={(event) => changeItemOverridePrice(activeBillGuest, service.id, event.target.value)}
-                        />
-                      </span>
-                    </label>
-                  )}
-                  {selected && service.addOn && <label>{receiptLanguage === "en" ? "Optional add-on" : "Supplément facultatif"}
-                    <select value={addOnKey} onChange={(event) => changeBillAddOn(service.id, event.target.value as ServiceAddOnKey | "")}>
-                      <option value="">{receiptLanguage === "en" ? "No add-on" : "Aucun supplément"}</option>
-                      <option value={service.addOn.key}>{receiptLanguage === "en" ? service.addOn.labelEn : service.addOn.labelFr}</option>
-                    </select>
-                  </label>}
-                </article>;
-              })}
-            </div>
-          </section>
-
           <section id="star-mpop-receipt" className="printable-receipt" aria-label={text.title}>
             <div className="print-receipt-topline"><b className="print-receipt-title">{RECEIPT_HEADER_TITLE}</b><span>#{receiptCode}<br />{printReceiptDateTime}</span></div>
             <div className="print-receipt-address">{RECEIPT_HEADER_LINES.map((line) => <small key={line}>{line}</small>)}</div>
