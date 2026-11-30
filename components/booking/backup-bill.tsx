@@ -104,8 +104,8 @@ const RECEIPT_HEADER_LINES = [
   "GST/HST : 770848539RT0001",
   "PST/RST/QST : 4019625996TQ0001",
 ];
-const RETURN_POLICY_FR = "Return Policy: Nous avons une politique de NON-REMBOURSEMENT pour tous les services du salon. Dans le cas où vous n'êtes pas entièrement satisfait, merci de nous le faire savoir au moment de votre prestation où au plus tard 48h après.";
-const RETURN_POLICY_EN = "We have a NO REFUND policy for all services of the salon. In the event that you are not completely satisfied, please let us know at the time of your service or no later than 48 hours after.";
+const RETURN_POLICY_FR = "AUCUN REMBOURSEMENT SUR TOUS LES SERVICES. AVISEZ-NOUS PENDANT LA PRESTATION OU SOUS 48 H.";
+const RETURN_POLICY_EN = "NO REFUND ON ALL SERVICES. REPORT ANY DISSATISFACTION DURING SERVICE OR WITHIN 48 HOURS.";
 
 function toCents(amount: number) {
   return Math.round(amount * 100) / 100;
@@ -162,11 +162,286 @@ function discountRowHtml(receiptData: StarReceiptData, money: (amount: number) =
 
 export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: Language) {
   const copy = lang === "en"
-    ? { date: "Date / Time", guest: "Guest", technician: "Technician", minutes: "min", subtotal: "Subtotal", tps: "GST 5%", tvq: "QST 9.975%", beforeTip: "Total before tip", tip: "Tip", total: "TOTAL", hours: "Appointments daily · 8:00 AM–6:00 PM", thanks: "Thank you for visiting!", thanksFr: "Merci de votre visite !", policyEn: "We have a NO REFUND policy for all salon services. Please tell us at the time of service or within 48 hours if you are not completely satisfied.", policyFr: "Nous avons une politique de NON-REMBOURSEMENT pour tous les services du salon. Merci de nous le faire savoir pendant votre prestation ou dans les 48 heures." }
-    : { date: "Date / heure", guest: "Client", technician: "Technicienne", minutes: "min", subtotal: "Sous-total", tps: "TPS 5%", tvq: "TVQ 9,975%", beforeTip: "Total avant pourboire", tip: "Pourboire", total: "TOTAL", hours: "Rendez-vous tous les jours · 8 h–18 h", thanks: "Merci de votre visite !", thanksFr: "Thank you for visiting!", policyEn: "We have a NO REFUND policy for all salon services. Please let us know at the time of service or within 48 hours.", policyFr: "Nous avons une politique de NON-REMBOURSEMENT pour tous les services du salon. Avisez-nous pendant votre prestation ou dans les 48 heures." };
-  const money = (amount: number) => new Intl.NumberFormat(lang === "en" ? "en-CA" : "fr-CA", { style: "currency", currency: "CAD" }).format(amount);
-  const guestRows = receiptData.guests.map((guest, index) => `<section class="guest"><strong>${escapeHtml(guest.name || `${copy.guest} ${index + 1}`)}</strong><div class="meta">${copy.technician}: ${escapeHtml(guest.technician || "—")}</div>${guest.items.map((item) => `<div class="row item"><span>${escapeHtml(item.name)}${item.addOnName ? `<small>${escapeHtml(item.addOnName)} +${money(item.addOnPrice ?? 0)}</small>` : ""}<small>${item.duration} ${copy.minutes}</small></span><b>${money(item.price)}</b></div>`).join("")}</section>`).join("");
-  return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tui Nail Spa receipt</title><style>@page{size:58mm auto;margin:0}*{box-sizing:border-box}html,body{width:384px;max-width:384px;margin:0;padding:0;overflow:hidden;background:#fff;color:#000}body{font:700 13px/1.25 "Courier New",Courier,"Liberation Mono",monospace;-webkit-print-color-adjust:exact;print-color-adjust:exact}.receipt{width:100%;max-width:384px;margin:0;padding:1mm 2.5mm 1mm 1.5mm;overflow:hidden}.topline{display:flex;justify-content:space-between;align-items:flex-start;gap:2mm;border-bottom:0;padding-bottom:1.5mm}.topline strong{font-size:13px;font-weight:700}.topline .id{display:flex;flex-direction:column;flex:1 1 auto;min-width:0}.topline .id b{font-size:16px;font-weight:800;line-height:1.2}.topline .id small{display:block;font-size:10px;font-weight:700;line-height:1.3;white-space:nowrap;letter-spacing:-0.1px;font-variant-numeric:tabular-nums}.topline .id strong{margin-top:0.8mm;font-size:16px;font-weight:900;font-variant-numeric:tabular-nums}.topline .when{flex:0 0 auto;text-align:right;font-size:13px;font-weight:700;line-height:1.3;font-variant-numeric:tabular-nums}.topline .title{flex:1 1 auto;min-width:0;font-size:14px;font-weight:800;line-height:1.3}.addr{display:flex;flex-direction:column;width:100%;padding-bottom:1.5mm}.addr small{display:block;width:100%;font-size:13px;font-weight:700;line-height:1.3;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.brand{display:block;padding-top:2mm;border-top:1px dashed #000}.store b{display:block;font-size:13px}.store address,.store a{color:#000;font:normal 10px/1.25 Arial,sans-serif;text-decoration:none}.row{display:flex;justify-content:space-between;gap:2mm;margin:0.8mm 0;font-size:13px;font-weight:700}.row span{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}.row b{flex:0 0 auto;white-space:nowrap;font-variant-numeric:tabular-nums}.item{align-items:flex-start;color:#000;font-size:19px;font-weight:800;line-height:1.25;margin:1.6mm 0;font-variant-numeric:tabular-nums}.item span,.item small,.item b{color:#000}.item small{display:block;font-size:19px;font-weight:800;line-height:1.25}.item b{font-size:19px;font-weight:800;white-space:nowrap;text-align:right}.guest{padding:1.5mm 0;border-top:2px solid #000;border-bottom:2px solid #000}.guest>strong{display:block;color:#000;font-size:16px;font-weight:800;line-height:1.2}.meta{font-size:11px;font-weight:700}.totals{padding-top:1.5mm}.tax-id{padding-top:1mm;font-size:10px}.grand{margin-top:1.5mm;padding-top:1.5mm;border-top:1px dashed #000;font-size:16px;font-weight:800}.grand span,.grand b{font-size:16px;font-weight:800}.meta-line{font-size:11px;font-weight:600}.footer{padding-top:1.5mm;text-align:center;font-size:11px;font-weight:600}.footer b{display:block;font-size:12px}.policy{margin-top:1mm;text-align:left;font-size:11px;font-weight:600;line-height:1.25}.site{font-weight:700}</style></head><body><main id="star-mpop-receipt" class="receipt"><div class="topline"><b class="title">${escapeHtml(RECEIPT_HEADER_TITLE)}</b><span class="when">#${escapeHtml(receiptData.orderCode)}<br>${escapeHtml(receiptData.dateTime)}</span></div><div class="addr">${RECEIPT_HEADER_LINES.map((line) => `<small>${escapeHtml(line)}</small>`).join("")}</div>${guestRows}<section class="totals">${discountRowHtml(receiptData, money, "b")}<div class="row"><span>Purchase Subtotal</span><b>${money(receiptData.subtotal)}</b></div><div class="row"><span>TVQ (9.975%)</span><b>${money(receiptData.tvq)}</b></div><div class="row"><span>TPS (5%)</span><b>${money(receiptData.tps)}</b></div><div class="row"><span>Tip</span><b>${money(receiptData.tip)}</b></div><div class="row grand"><span>Total</span><b>${money(receiptData.grandTotal)}</b></div></section><div class="meta-line">${escapeHtml(receiptData.paymentInfo)}</div><footer class="footer"><div class="policy">${copy.policyFr}<br>${copy.policyEn}</div></footer></main></body></html>`;
+    ? {
+        date: "Date / Time",
+        guest: "Guest",
+        technician: "Technician",
+        minutes: "min",
+        subtotal: "Purchase Subtotal",
+        tps: "TPS (5%)",
+        tvq: "TVQ (9.975%)",
+        beforeTip: "Total before tip",
+        tip: "Tip",
+        total: "Total",
+        hours: "Appointments daily · 8:00 AM–6:00 PM",
+        thanks: "THANK YOU FOR VISITING!",
+        thanksFr: "MERCI DE VOTRE VISITE !",
+        policyEn: RETURN_POLICY_EN,
+        policyFr: RETURN_POLICY_FR,
+      }
+    : {
+        date: "Date / heure",
+        guest: "Client",
+        technician: "Technicienne",
+        minutes: "min",
+        subtotal: "Sous-total",
+        tps: "TPS (5%)",
+        tvq: "TVQ (9,975%)",
+        beforeTip: "Total avant pourboire",
+        tip: "Pourboire",
+        total: "Total",
+        hours: "Rendez-vous tous les jours · 8 h–18 h",
+        thanks: "MERCI DE VOTRE VISITE !",
+        thanksFr: "THANK YOU FOR VISITING!",
+        policyEn: RETURN_POLICY_EN,
+        policyFr: RETURN_POLICY_FR,
+      };
+
+  const money = (amount: number) =>
+    new Intl.NumberFormat(lang === "en" ? "en-CA" : "fr-CA", { style: "currency", currency: "CAD" }).format(amount);
+
+  const guestRows = receiptData.guests
+    .map(
+      (guest, index) => `
+      <section class="guest">
+        <div class="guest-name">${escapeHtml(guest.name || `${copy.guest} ${index + 1}`)}</div>
+        <div class="meta">${escapeHtml(copy.technician)}: ${escapeHtml(guest.technician || "—")}</div>
+        ${guest.items
+          .map(
+            (item) => `
+          <div class="item">
+            <div class="item-left">
+              <div class="item-title">${escapeHtml(item.name)}</div>
+              ${
+                item.addOnName
+                  ? `<div class="item-addon">+ ${escapeHtml(item.addOnName)} (${money(item.addOnPrice ?? 0)})</div>`
+                  : ""
+              }
+              <div class="item-meta">${item.duration} ${copy.minutes}</div>
+            </div>
+            <div class="item-price">${money(item.price)}</div>
+          </div>`
+          )
+          .join("")}
+      </section>`
+    )
+    .join("");
+
+  return `<!doctype html>
+<html lang="${lang}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=384,initial-scale=1">
+  <title>Tui Nail Spa receipt</title>
+  <style>
+    @page {
+      size: 58mm auto;
+      margin: 0;
+    }
+    * {
+      box-sizing: border-box;
+      word-break: normal;
+      overflow-wrap: break-word;
+    }
+    html, body {
+      width: 384px;
+      max-width: 384px;
+      margin: 0;
+      padding: 0;
+      background: #ffffff;
+      color: #000000;
+      -webkit-text-size-adjust: none;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+      font-size: 16px;
+      font-weight: 700;
+      line-height: 1.3;
+    }
+    .receipt {
+      width: 384px;
+      max-width: 384px;
+      margin: 0;
+      padding: 10px 10px 12px 6px;
+    }
+    .header-top {
+      text-align: center;
+      padding-bottom: 6px;
+      border-bottom: 1px dashed #000000;
+    }
+    .brand-title {
+      font-size: 24px;
+      font-weight: 900;
+      line-height: 1.2;
+      color: #000000;
+    }
+    .order-meta {
+      margin-top: 4px;
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.25;
+      color: #000000;
+      font-variant-numeric: tabular-nums;
+    }
+    .addr {
+      padding: 6px 0;
+      border-bottom: 1px dashed #000000;
+    }
+    .addr small {
+      display: block;
+      font-size: 14px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: #000000;
+      font-variant-numeric: tabular-nums;
+    }
+    .guest {
+      padding: 8px 0;
+      border-bottom: 2px solid #000000;
+    }
+    .guest-name {
+      font-size: 22px;
+      font-weight: 900;
+      line-height: 1.2;
+      color: #000000;
+    }
+    .meta {
+      margin-top: 2px;
+      margin-bottom: 8px;
+      font-size: 15px;
+      font-weight: 700;
+      color: #000000;
+    }
+    .item {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      margin: 8px 0;
+      padding-bottom: 6px;
+      border-bottom: 1px dotted #000000;
+    }
+    .item:last-child {
+      border-bottom: 0;
+      padding-bottom: 0;
+    }
+    .item-left {
+      flex: 1 1 auto;
+      min-width: 0;
+    }
+    .item-title {
+      font-size: 21px;
+      font-weight: 900;
+      line-height: 1.25;
+      color: #000000;
+    }
+    .item-addon {
+      margin-top: 2px;
+      font-size: 17px;
+      font-weight: 800;
+      line-height: 1.25;
+      color: #000000;
+    }
+    .item-meta {
+      margin-top: 2px;
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.25;
+      color: #000000;
+    }
+    .item-price {
+      flex: 0 0 auto;
+      white-space: nowrap;
+      text-align: right;
+      font-size: 21px;
+      font-weight: 900;
+      line-height: 1.25;
+      color: #000000;
+      font-variant-numeric: tabular-nums;
+    }
+    .totals {
+      padding-top: 8px;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      margin: 4px 0;
+      font-size: 17px;
+      font-weight: 700;
+      color: #000000;
+    }
+    .row span {
+      flex: 1 1 auto;
+      min-width: 0;
+      line-height: 1.25;
+    }
+    .row b {
+      flex: 0 0 auto;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .grand {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 2px solid #000000;
+      font-size: 23px;
+      font-weight: 900;
+    }
+    .grand span, .grand b {
+      font-size: 23px;
+      font-weight: 900;
+    }
+    .meta-line {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px dashed #000000;
+      font-size: 14px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: #000000;
+    }
+    .footer {
+      padding-top: 8px;
+      border-top: 1px dashed #000000;
+      margin-top: 8px;
+    }
+    .policy {
+      text-align: left;
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.3;
+      color: #000000;
+    }
+  </style>
+</head>
+<body>
+  <main id="star-mpop-receipt" class="receipt">
+    <div class="header-top">
+      <div class="brand-title">${escapeHtml(RECEIPT_HEADER_TITLE)}</div>
+      <div class="order-meta">#${escapeHtml(receiptData.orderCode)} · ${escapeHtml(receiptData.dateTime)}</div>
+    </div>
+    <div class="addr">
+      ${RECEIPT_HEADER_LINES.map((line) => `<small>${escapeHtml(line)}</small>`).join("")}
+    </div>
+    ${guestRows}
+    <section class="totals">
+      <div class="row"><span>${escapeHtml(copy.subtotal)}</span><b>${money(receiptData.subtotal)}</b></div>
+      <div class="row"><span>${escapeHtml(copy.tvq)}</span><b>${money(receiptData.tvq)}</b></div>
+      <div class="row"><span>${escapeHtml(copy.tps)}</span><b>${money(receiptData.tps)}</b></div>
+      <div class="row"><span>${escapeHtml(copy.tip)}</span><b>${money(receiptData.tip)}</b></div>
+      <div class="row grand"><span>${escapeHtml(copy.total)}</span><b>${money(receiptData.grandTotal)}</b></div>
+    </section>
+    <div class="meta-line">${escapeHtml(receiptData.paymentInfo)}</div>
+    <footer class="footer">
+      <div class="policy">${copy.policyFr}<br><br>${copy.policyEn}</div>
+    </footer>
+  </main>
+</body>
+</html>`;
 }
 
 export function buildStarMpopReceiptHtml(receiptData: StarReceiptData, lang: Language) {
@@ -507,8 +782,18 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
   function printInBrowser(event: React.MouseEvent<HTMLButtonElement>) {
     event.preventDefault();
     event.stopPropagation();
-    setEditingServices(false);
-    window.requestAnimationFrame(() => window.print());
+    const receiptHtml = buildStarMpopReceiptHtml(receiptData, receiptLanguage);
+    const printWindow = window.open("", "_blank", "width=440,height=760");
+    if (!printWindow) {
+      window.print();
+      return;
+    }
+    printWindow.document.open();
+    printWindow.document.write(receiptHtml.replace(
+      "</body>",
+      `<script>window.onload=function(){setTimeout(function(){window.focus();window.print();window.close();},200);};</script></body>`
+    ));
+    printWindow.document.close();
   }
 
   function print58mm(event: React.MouseEvent<HTMLButtonElement>) {
