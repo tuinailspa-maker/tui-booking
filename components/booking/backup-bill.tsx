@@ -565,9 +565,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
   const bill = calculateBill(billInput);
   const subtotal = centsToDollars(bill.subtotalCents);
   const discountAmount = centsToDollars(
-    bill.discountCents > 0
-      ? bill.discountCents
-      : Math.round(manualDiscountAmount * 100) || (squarePayment?.discountCents ?? 0)
+    Math.round(manualDiscountAmount * 100) || (squarePayment?.discountCents ?? 0)
   );
   const tps = centsToDollars(bill.tpsCents);
   const tvq = centsToDollars(bill.tvqCents);
