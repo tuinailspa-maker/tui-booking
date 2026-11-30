@@ -58,7 +58,9 @@ const labels = {
     date: "Date",
     catalog: "Internal service menu",
     catalogSearch: "Search internal services",
-    squareReference: "Square booking reference only — select services from the internal menu below",
+    editServices: "Edit services",
+    doneEditing: "Done editing",
+    squareReference: "Square booking reference only — use Edit services to select services from the internal menu",
     currencyLocale: "en-CA",
   },
   fr: {
@@ -85,7 +87,9 @@ const labels = {
     date: "Date",
     catalog: "Menu de services interne",
     catalogSearch: "Rechercher dans les services internes",
-    squareReference: "Référence du rendez-vous Square uniquement — choisissez les services dans le menu interne ci-dessous",
+    editServices: "Modifier les services",
+    doneEditing: "Terminer la modification",
+    squareReference: "Référence du rendez-vous Square uniquement — utilisez Modifier les services pour choisir dans le menu interne",
     currencyLocale: "fr-CA",
   },
 };
@@ -207,6 +211,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
   const [checkoutError, setCheckoutError] = useState("");
   const [copied, setCopied] = useState(false);
   const [catalogSearch, setCatalogSearch] = useState("");
+  const [editingServices, setEditingServices] = useState(false);
   const [activeBillGuest, setActiveBillGuest] = useState(0);
   const [localSelections, setLocalSelections] = useState(() => selections.map((ids) => [...ids]));
   const [localServiceAddOns, setLocalServiceAddOns] = useState(() => serviceAddOns.map((items) => ({ ...items })));
@@ -304,6 +309,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
   }
 
   function closeBill() {
+    setEditingServices(false);
     dialogRef.current?.close();
   }
 
@@ -501,7 +507,8 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
   function printInBrowser(event: React.MouseEvent<HTMLButtonElement>) {
     event.preventDefault();
     event.stopPropagation();
-    window.print();
+    setEditingServices(false);
+    window.requestAnimationFrame(() => window.print());
   }
 
   function print58mm(event: React.MouseEvent<HTMLButtonElement>) {
@@ -555,7 +562,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
         className="backup-bill-dialog"
         aria-labelledby={titleId}
         onClick={closeOnBackdropClick}
-        onClose={() => setCopied(false)}
+        onClose={() => { setCopied(false); setEditingServices(false); }}
       >
         <div className="bill-sheet">
           <header className="bill-header">
@@ -566,6 +573,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
                 <span aria-hidden="true">|</span>
                 <button type="button" aria-pressed={receiptLanguage === "fr"} onClick={() => setReceiptLanguage("fr")}>FR</button>
               </div>
+              <button className="button button-back" type="button" aria-expanded={editingServices} onClick={() => setEditingServices((open) => !open)}>{editingServices ? text.doneEditing : text.editServices}</button>
               <button className="button button-back" type="button" onClick={copyBill}>{copied ? text.copied : text.copy}</button>
               <label className="bill-drawer-toggle"><input type="checkbox" checked={openDrawer} onChange={(event) => setOpenDrawer(event.target.checked)} />Open Drawer</label>
               <button className="button button-primary" type="button" onClick={print58mm}>{text.printStar}</button>
@@ -597,7 +605,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
             <ul>{squareServiceReference.map((service, index) => <li key={`${service}-${index}`}>{service}</li>)}</ul>
           </aside>}
 
-          <section className="bill-catalog" aria-labelledby={`${titleId}-catalog-title`}>
+          {editingServices && <section className="bill-catalog" aria-labelledby={`${titleId}-catalog-title`}>
             <div className="bill-catalog-heading"><h3 id={`${titleId}-catalog-title`}>{text.catalog}</h3>{billSelections.length > 1 && <div className="bill-catalog-guests" role="group" aria-label={receiptLanguage === "en" ? "Choose guest" : "Choisir un client"}>
               {billSelections.map((_, index) => <button key={index} type="button" aria-pressed={activeBillGuest === index} onClick={() => setActiveBillGuest(index)}>{text.guest} {index + 1}</button>)}
             </div>}</div>
@@ -619,7 +627,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
                 </article>;
               })}
             </div>
-          </section>
+          </section>}
 
           <section id="star-mpop-receipt" className="printable-receipt" aria-label={text.title}>
             <div className="print-receipt-topline"><b className="print-receipt-title">{RECEIPT_HEADER_TITLE}</b><span>#{receiptCode}<br />{printReceiptDateTime}</span></div>
