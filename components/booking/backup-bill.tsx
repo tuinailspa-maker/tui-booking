@@ -12,10 +12,10 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
         tip: "Tip",
         total: "Total",
         hours: "Appointments daily · 8:00 AM–6:00 PM",
-        thanks: "Thank you for visiting!",
-        thanksFr: "Merci de votre visite !",
-        policyEn: "We have a NO REFUND policy for all salon services. Please tell us at the time of service or within 48 hours if you are not completely satisfied.",
-        policyFr: "Nous avons une politique de NON-REMBOURSEMENT pour tous les services du salon. Merci de nous le faire savoir pendant votre prestation ou dans les 48 heures.",
+        thanks: "THANK YOU FOR VISITING!",
+        thanksFr: "MERCI DE VOTRE VISITE !",
+        policyEn: "NO REFUND ON ALL SERVICES. REPORT ANY DISSATISFACTION DURING SERVICE OR WITHIN 48 HOURS.",
+        policyFr: "AUCUN REMBOURSEMENT SUR TOUS LES SERVICES. AVISEZ-NOUS PENDANT LA PRESTATION OU SOUS 48 H.",
       }
     : {
         date: "Date / heure",
@@ -29,10 +29,10 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
         tip: "Pourboire",
         total: "Total",
         hours: "Rendez-vous tous les jours · 8 h–18 h",
-        thanks: "Merci de votre visite !",
-        thanksFr: "Thank you for visiting!",
-        policyEn: "We have a NO REFUND policy for all salon services. Please let us know at the time of service or within 48 hours.",
-        policyFr: "Nous avons une politique de NON-REMBOURSEMENT pour tous les services du salon. Avisez-nous pendant votre prestation ou dans les 48 heures.",
+        thanks: "MERCI DE VOTRE VISITE !",
+        thanksFr: "THANK YOU FOR VISITING!",
+        policyEn: "NO REFUND ON ALL SERVICES. REPORT ANY DISSATISFACTION DURING SERVICE OR WITHIN 48 HOURS.",
+        policyFr: "AUCUN REMBOURSEMENT SUR TOUS LES SERVICES. AVISEZ-NOUS PENDANT LA PRESTATION OU SOUS 48 H.",
       };
 
   const money = (amount: number) =>
