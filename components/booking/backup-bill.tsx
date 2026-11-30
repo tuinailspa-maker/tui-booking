@@ -128,12 +128,24 @@ function formatReceiptTimestamp(date: string, time: string) {
   return `${dateMatch[1]}-${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
 }
 
+function formatReceiptPaymentParts(isoTimestamp: string | undefined) {
+  const parsed = isoTimestamp ? new Date(isoTimestamp) : null;
+  if (!parsed || Number.isNaN(parsed.getTime())) return null;
+  const timeZone = "America/Toronto";
+  return {
+    date: new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone }).format(parsed),
+    time: new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", hour12: true, timeZone }).format(parsed),
+  };
+}
+
 function escapeHtml(value: string) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
 type StarReceiptData = {
   dateTime: string;
+  paidDate?: string;
+  paidTime?: string;
   orderCode: string;
   paymentInfo: string;
   customerName?: string;
@@ -266,9 +278,17 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
       padding: 10px 10px 12px 6px;
     }
     .header-top {
-      text-align: center;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 8px;
+      text-align: left;
       padding-bottom: 6px;
       border-bottom: 1px dashed #000000;
+    }
+    .brand-block {
+      flex: 1 1 auto;
+      min-width: 0;
     }
     .brand-title {
       font-size: 24px;
@@ -276,8 +296,18 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
       line-height: 1.2;
       color: #000000;
     }
+    .order-code {
+      margin-top: 2px;
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 1.25;
+      color: #000000;
+      font-variant-numeric: tabular-nums;
+    }
     .order-meta {
-      margin-top: 4px;
+      flex: 0 0 auto;
+      text-align: right;
+      white-space: nowrap;
       font-size: 15px;
       font-weight: 700;
       line-height: 1.25;
@@ -420,8 +450,11 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
 <body>
   <main id="star-mpop-receipt" class="receipt">
     <div class="header-top">
-      <div class="brand-title">${escapeHtml(RECEIPT_HEADER_TITLE)}</div>
-      <div class="order-meta">#${escapeHtml(receiptData.orderCode)} · ${escapeHtml(receiptData.dateTime)}</div>
+      <div class="brand-block">
+        <div class="brand-title">${escapeHtml(RECEIPT_HEADER_TITLE)}</div>
+        <div class="order-code">#${escapeHtml(receiptData.orderCode)}</div>
+      </div>
+      <div class="order-meta">${receiptData.paidDate && receiptData.paidTime ? `${escapeHtml(receiptData.paidDate)}<br>${escapeHtml(receiptData.paidTime)}` : escapeHtml(receiptData.dateTime)}</div>
     </div>
     <div class="addr">
       ${RECEIPT_HEADER_LINES.map((line) => `<small>${escapeHtml(line)}</small>`).join("")}
@@ -490,7 +523,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
   const [localServiceAddOns, setLocalServiceAddOns] = useState(() => serviceAddOns.map((items) => ({ ...items })));
   useEffect(() => {
     const frame = window.requestAnimationFrame(() => {
-      setPaymentDateTime(new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "short", timeZone: "America/Toronto" }).format(new Date()));
+      setPaymentDateTime(new Date().toISOString());
     });
     return () => window.cancelAnimationFrame(frame);
   }, []);
@@ -499,6 +532,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
   const text = labels[receiptLanguage];
   const receiptDate = date;
   const receiptDateTime = [receiptDate, time].filter(Boolean).join(" ");
+  const paymentTimestamp = formatReceiptPaymentParts(squarePayment?.paidAt ?? paymentDateTime);
   const printReceiptDateTime = formatReceiptTimestamp(receiptDate, time);
   const receiptCode = titleId.replace(/[^a-z0-9]/gi, "").slice(-4).toUpperCase();
 
@@ -624,6 +658,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
   }
 
   function openBill() {
+    setPaymentDateTime(new Date().toISOString());
     dialogRef.current?.showModal();
     if (onSyncFromSquare && !squareSyncBusy) void syncFromSquare();
   }
@@ -738,7 +773,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
             window.dispatchEvent(new Event("tui-square-order-change"));
           }
           setPaymentMethod("Card");
-          setPaymentDateTime(new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "short", timeZone: "America/Toronto" }).format(new Date()));
+          setPaymentDateTime(new Date().toISOString());
           setTerminalStatusMessage("Payment completed on Square Terminal. Checkout is saved.");
           try {
             await onMarkCheckedOut({ tipAmount, paymentMethod: "Card" });
@@ -799,9 +834,11 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
   }
 
   const receiptData: StarReceiptData = {
-    dateTime: formatReceiptTimestamp(receiptDate, time),
+    dateTime: paymentTimestamp ? `${paymentTimestamp.date} ${paymentTimestamp.time}` : formatReceiptTimestamp(receiptDate, time),
+    paidDate: paymentTimestamp?.date,
+    paidTime: paymentTimestamp?.time,
     orderCode: receiptCode,
-    paymentInfo: `${paymentMethod}${paymentAuth ? ` · Auth ${paymentAuth}` : ""}${paymentDateTime ? ` · ${paymentDateTime}` : ""}`,
+    paymentInfo: `${paymentMethod}${paymentAuth ? ` · Auth ${paymentAuth}` : ""}`,
     customerName,
     customerPhone,
     guests: guests.map((items, index) => ({
@@ -934,7 +971,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
           </aside>}
 
           <section id="star-mpop-receipt" className="printable-receipt" aria-label={text.title}>
-            <div className="print-receipt-topline"><b className="print-receipt-title">{RECEIPT_HEADER_TITLE}</b><span>#{receiptCode}<br />{printReceiptDateTime}</span></div>
+            <div className="print-receipt-topline"><b className="print-receipt-title">{RECEIPT_HEADER_TITLE}</b><span>{paymentTimestamp ? <>{paymentTimestamp.date}<br />{paymentTimestamp.time}</> : printReceiptDateTime}</span></div>
             <div className="print-receipt-address">{RECEIPT_HEADER_LINES.map((line) => <small key={line}>{line}</small>)}</div>
             {guests.map((items, index) => (
               <section key={index} className="print-receipt-guest">
@@ -956,7 +993,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
               <div className="print-receipt-row"><span>Tip</span><strong>{money(tipAmount)}</strong></div>
               <div className="print-receipt-row print-receipt-grand"><strong>Total</strong><strong>{money(grandTotal)}</strong></div>
             </section>
-            <div className="print-receipt-payment">{paymentMethod}{paymentAuth ? ` · Auth ${paymentAuth}` : ""}{paymentDateTime ? ` · ${paymentDateTime}` : ""}</div>
+            <div className="print-receipt-payment">{paymentMethod}{paymentAuth ? ` · Auth ${paymentAuth}` : ""}</div>
             <footer className="print-receipt-footer">
               <p>{RETURN_POLICY_FR}</p><p>{RETURN_POLICY_EN}</p>
             </footer>
