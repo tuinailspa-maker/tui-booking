@@ -22,6 +22,8 @@ type BackupBillProps = {
   bookingId?: string;
   terminalEnabled?: boolean;
   manualDiscountAmount?: number;
+  /** Per guest: serviceId -> custom line price in cents, scoped to this appointment only. */
+  priceOverrides?: Record<string, number>[];
   discountLabel?: string;
   onMarkCheckedOut?: (checkout: { tipAmount: number; paymentMethod: "Card" | "Cash" }) => void | Promise<void>;
   onBillSelectionChange?: (selections: string[][], addOns: Record<string, ServiceAddOnKey>[]) => void;
@@ -457,7 +459,7 @@ export function buildLegacyStarMpopReceiptHtml(receiptData: StarReceiptData, lan
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tui Nail Spa receipt</title><style>@page{size:58mm auto;margin:0}*{box-sizing:border-box}html,body{width:58mm;margin:0;padding:0;background:#fff;color:#000}body{font:10px/1.35 Arial,Helvetica,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}.receipt{width:58mm;padding:2.5mm 3mm}.brand{display:grid;grid-template-columns:1fr 2fr;align-items:center;gap:2mm;padding-bottom:2mm;border-bottom:1px solid #000}.logo{width:100%;height:auto}.store strong{display:block;font-size:13px;line-height:1.1}.store address,.store a{font:normal 8px/1.3 Arial,sans-serif;color:#000;text-decoration:none}.hours{padding:2mm 0;border-bottom:1px dashed #000;font-size:8px}.receipt-meta{padding:2mm 0}.row,.item{display:flex;justify-content:space-between;gap:2mm;margin:1.2mm 0}.row span,.item span{min-width:0;overflow-wrap:anywhere}.item{align-items:flex-start}.item strong,.row strong{white-space:nowrap}.guest{padding:1.5mm 0;border-top:1px dashed #000}.guest-title{font-weight:700}.meta,small{font-size:8px}.totals{padding-top:2mm;border-top:1px solid #000}.grand{margin-top:2mm;padding-top:2mm;border-top:1px solid #000;font-size:12px;font-weight:700}.tax-id{padding-top:2mm;border-top:1px dashed #000;font-size:8px}.thank{text-align:center;padding-top:2mm;font-weight:700}@media print{html,body{width:58mm}body{margin:0}}</style></head><body><main id="star-mpop-receipt" class="receipt"><div class="topline"><strong>Tui nail spa · ${escapeHtml(RECEIPT_QST)}</strong><span>#${escapeHtml(receiptData.orderCode)}<br>${escapeHtml(receiptData.dateTime)}</span></div><header class="brand"><svg class="logo" viewBox="0 0 100 100" role="img" aria-label="Tui Nail Spa"><circle cx="50" cy="50" r="46" fill="none" stroke="#000" stroke-width="3"/><text x="50" y="59" text-anchor="middle" font-family="Georgia,serif" font-size="42" font-weight="bold" fill="#000">Tui</text></svg><div class="store"><strong>Tui Nail Spa</strong><address>1570 Rue Saint-Timothée, Ste 100<br>Montréal, QC H2L 3N9<br><a href="tel:4387777043">438-777-7043</a></address></div></header><div class="hours">${escapeHtml(copy.hours)}</div><div class="receipt-meta">${receiptData.dateTime ? `<div class="row"><span>${copy.dateTime}</span><strong>${escapeHtml(receiptData.dateTime)}</strong></div>` : ""}${receiptData.customerName || receiptData.customerPhone ? `<div>${escapeHtml([receiptData.customerName, receiptData.customerPhone].filter(Boolean).join(" · "))}</div>` : ""}</div>${guestsHtml}<section class="totals">${discountRowHtml(receiptData, money, "strong")}<div class="row"><span>${copy.subtotal}</span><strong>${money(receiptData.subtotal)}</strong></div><div class="row"><span>${copy.tps}</span><strong>${money(receiptData.tps)}</strong></div><div class="row"><span>${copy.tvq}</span><strong>${money(receiptData.tvq)}</strong></div><div class="row"><span>${copy.tip}</span><strong>${money(receiptData.tip)}</strong></div><div class="row grand"><span>${copy.total}</span><strong>${money(receiptData.grandTotal)}</strong></div></section><div class="tax-id">${escapeHtml(RECEIPT_GST)}<br>${escapeHtml(RECEIPT_QST)}<br>${escapeHtml(receiptData.paymentInfo)}</div><footer class="thank">${copy.thanks}</footer></main></body></html>`;
 }
 
-export function BackupBill({ language, date, time, selections, serviceAddOns, technicians = [], customerName, customerPhone, squareServiceReference = [], triggerLabel, markCheckedOutLabel, bookingId, terminalEnabled = false, manualDiscountAmount = 0, discountLabel = DEFAULT_DISCOUNT_LABEL, onMarkCheckedOut, onBillSelectionChange, squarePayment, onSyncFromSquare }: BackupBillProps) {
+export function BackupBill({ language, date, time, selections, serviceAddOns, technicians = [], customerName, customerPhone, squareServiceReference = [], triggerLabel, markCheckedOutLabel, bookingId, terminalEnabled = false, manualDiscountAmount = 0, priceOverrides, discountLabel = DEFAULT_DISCOUNT_LABEL, onMarkCheckedOut, onBillSelectionChange, squarePayment, onSyncFromSquare }: BackupBillProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [squareSyncBusy, setSquareSyncBusy] = useState(false);
   const [squareSyncMessage, setSquareSyncMessage] = useState("");
@@ -512,11 +514,15 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
   const visibleServices = allServices.filter((service) => serviceDisplayName(service, receiptLanguage).toLowerCase().includes(catalogSearch.toLowerCase()));
   const guests = billSelections.map((ids, guestIndex) => ids.flatMap((id) => {
     const service = serviceById.get(id);
-    return service ? [{ service, addOnKey: billServiceAddOns[guestIndex]?.[id] }] : [];
+    if (!service) return [];
+    const addOnKey = billServiceAddOns[guestIndex]?.[id];
+    const override = priceOverrides?.[guestIndex]?.[id];
+    return [{ service, addOnKey, price: typeof override === "number" ? override / 100 : selectedServicePrice(service, addOnKey) }];
   }));
   const billInput: BillInput = {
     selections: billSelections,
     addOns: billServiceAddOns,
+    priceOverrides,
     manualDiscountCents: Math.round(manualDiscountAmount * 100),
     subtotalOverrideCents: customSubtotal ? Math.round(sanitizeCustomTip(customSubtotal) * 100) : null,
     tipChoice,
@@ -763,10 +769,10 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
     guests: guests.map((items, index) => ({
       name: receiptGuestName(index),
       technician: technicians[index] || "—",
-      items: items.map(({ service, addOnKey }) => ({
+      items: items.map(({ service, addOnKey, price }) => ({
         name: serviceDisplayName(service, receiptLanguage),
         duration: selectedServiceDuration(service, addOnKey),
-        price: selectedServicePrice(service, addOnKey),
+        price,
         ...(service.addOn && service.addOn.key === addOnKey ? { addOnName: receiptLanguage === "en" ? service.addOn.nameEn : service.addOn.nameFr, addOnPrice: service.addOn.priceCad } : {}),
       })),
     })),
@@ -815,7 +821,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
       ...(receiptDateTime ? [`${text.date}: ${receiptDateTime}`] : []),
       ...guests.flatMap((items, index) => [
         receiptGuestName(index),
-        ...items.map((item) => `  ${serviceDisplayNameWithAddOn(item.service, receiptLanguage, item.addOnKey)} (${selectedServiceDuration(item.service, item.addOnKey)} ${text.minutes}) — ${money(selectedServicePrice(item.service, item.addOnKey))}`),
+        ...items.map((item) => `  ${serviceDisplayNameWithAddOn(item.service, receiptLanguage, item.addOnKey)} (${selectedServiceDuration(item.service, item.addOnKey)} ${text.minutes}) — ${money(item.price)}`),
       ]),
       "",
       ...(discountAmount > 0 ? [`${discountLabel}: -${money(discountAmount)}`] : []),
@@ -924,7 +930,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
                 {items.map((item) => (
                   <div className="print-receipt-row" key={item.service.id}>
                     <span>{serviceDisplayName(item.service, receiptLanguage)}{item.service.addOn && item.service.addOn.key === item.addOnKey && <small>{receiptLanguage === "en" ? item.service.addOn.nameEn : item.service.addOn.nameFr} +{money(item.service.addOn.priceCad)}</small>}<small>{selectedServiceDuration(item.service, item.addOnKey)} {text.minutes}</small></span>
-                    <strong>{money(selectedServicePrice(item.service, item.addOnKey))}</strong>
+                    <strong>{money(item.price)}</strong>
                   </div>
                 ))}
               </section>

@@ -103,16 +103,36 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
   const squareOrderId = useSyncExternalStore(subscribeToSquareOrders, () => readSquareOrder(bookingId), () => "");
   const [manualDiscountType, setManualDiscountType] = useState<"FIXED_AMOUNT" | "PERCENTAGE">("FIXED_AMOUNT");
   const [manualDiscountValue, setManualDiscountValue] = useState("");
+  const [priceInputs, setPriceInputs] = useState<Record<string, string>[]>(() => Array.from({ length: guestCount }, () => ({})));
+  const priceOverrideCents: Record<string, number>[] = serviceIds.map((ids, guestIndex) => {
+    const overrides: Record<string, number> = {};
+    for (const id of ids) {
+      const raw = priceInputs[guestIndex]?.[id];
+      if (raw === undefined || raw.trim() === "") continue;
+      const dollars = Number(raw);
+      if (Number.isFinite(dollars) && dollars >= 0 && dollars <= 99999) overrides[id] = Math.round(dollars * 100);
+    }
+    return overrides;
+  });
+  function linePrice(guestIndex: number, id: string) {
+    const override = priceOverrideCents[guestIndex]?.[id];
+    if (override !== undefined) return override / 100;
+    const service = allServices.find((item) => item.id === id);
+    return service ? selectedServicePrice(service, addOns[guestIndex]?.[id]) : 0;
+  }
+  function changeLinePrice(id: string, value: string) {
+    setPriceInputs((current) => Array.from({ length: Math.max(current.length, serviceIds.length) }, (_, index) => index === activeGuest ? { ...(current[index] ?? {}), [id]: value } : current[index] ?? {}));
+  }
+  function pruneLinePrices(nextServiceIds: string[][]) {
+    setPriceInputs((current) => nextServiceIds.map((ids, index) => Object.fromEntries(Object.entries(current[index] ?? {}).filter(([id]) => ids.includes(id)))));
+  }
   const activeIds = serviceIds[activeGuest] ?? [];
   const activeAddOns = addOns[activeGuest] ?? {};
   const activeDuration = activeIds.reduce((total, id) => {
     const service = allServices.find((item) => item.id === id);
     return total + (service ? selectedServiceDuration(service, activeAddOns[id]) : 0);
   }, 0);
-  const subtotal = serviceIds.reduce((sum, ids, guestIndex) => sum + ids.reduce((guestTotal, id) => {
-    const service = allServices.find((item) => item.id === id);
-    return guestTotal + (service ? selectedServicePrice(service, addOns[guestIndex]?.[id]) : 0);
-  }, 0), 0);
+  const subtotal = Math.round(serviceIds.reduce((sum, ids, guestIndex) => sum + ids.reduce((guestTotal, id) => guestTotal + linePrice(guestIndex, id), 0), 0) * 100) / 100;
   const manualDiscountNumber = Number(manualDiscountValue);
   const manualDiscountAmount = manualDiscountValue && Number.isFinite(manualDiscountNumber) && manualDiscountNumber > 0
     ? Math.min(Math.max(0, subtotal), manualDiscountType === "PERCENTAGE" ? subtotal * manualDiscountNumber / 100 : manualDiscountNumber)
@@ -176,6 +196,7 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
       : addOns;
     setServiceIds(nextServiceIds);
     setAddOns(nextAddOns);
+    if (removing) pruneLinePrices(nextServiceIds);
     queueSelectionSync(nextServiceIds, nextAddOns);
     setValidation("");
   }
@@ -232,10 +253,7 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
 
   async function recordCheckout(checkout: { tipAmount: number; paymentMethod: "Card" | "Cash" }) {
     const squareOrderId = readSquareOrder(bookingId) || null;
-    const grossByGuest = serviceIds.map((ids, index) => ids.reduce((sum, id) => {
-      const service = allServices.find((item) => item.id === id);
-      return sum + (service ? selectedServicePrice(service, addOns[index]?.[id]) : 0);
-    }, 0));
+    const grossByGuest = serviceIds.map((ids, index) => ids.reduce((sum, id) => sum + linePrice(index, id), 0));
     const totalGross = grossByGuest.reduce((sum, amount) => sum + amount, 0);
     const manualDiscountCents = Math.round(manualDiscountAmount * 100);
     const tipCents = Math.round(checkout.tipAmount * 100);
@@ -253,7 +271,7 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
       allocatedTip += tipShare;
       const services = ids.flatMap((id) => {
         const service = allServices.find((item) => item.id === id);
-        return service ? [{ name: serviceDisplayNameWithAddOn(service, "en", addOns[guestIndex]?.[id]), amount: selectedServicePrice(service, addOns[guestIndex]?.[id]) }] : [];
+        return service ? [{ name: serviceDisplayNameWithAddOn(service, "en", addOns[guestIndex]?.[id]), amount: linePrice(guestIndex, id) }] : [];
       });
       const response = fetch("/api/admin/reports", {
         method: "POST",
@@ -288,6 +306,7 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
     if (squareOrderId) return;
     setServiceIds(nextServiceIds);
     setAddOns(nextAddOns);
+    pruneLinePrices(nextServiceIds);
     queueSelectionSync(nextServiceIds, nextAddOns);
   }
 
@@ -316,7 +335,7 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
       {walkIn && mode === "appointment" && <div className="admin-booking-fields">
         <label>Appointment date<input type="date" value={bookingDate} onChange={(event) => setBookingDate(event.target.value)} /></label>
         <label>Start time<input type="time" min="08:00" max={lastStartTime} step="1800" value={bookingTime} onChange={(event) => setBookingTime(event.target.value)} /></label>
-        <label>Party size<select value={partySize} onChange={(event) => { const size = Number(event.target.value); setPartySize(size); setServiceIds((current) => Array.from({ length: size }, (_, index) => current[index] ?? [])); setAddOns((current) => Array.from({ length: size }, (_, index) => current[index] ?? {})); setActiveGuest(Math.min(activeGuest, size - 1)); }}>{[1, 2, 3].map((size) => <option key={size} value={size}>{size} {size === 1 ? "guest" : "guests"}</option>)}</select></label>
+        <label>Party size<select value={partySize} onChange={(event) => { const size = Number(event.target.value); setPartySize(size); setServiceIds((current) => Array.from({ length: size }, (_, index) => current[index] ?? [])); setAddOns((current) => Array.from({ length: size }, (_, index) => current[index] ?? {})); setPriceInputs((current) => Array.from({ length: size }, (_, index) => current[index] ?? {})); setActiveGuest(Math.min(activeGuest, size - 1)); }}>{[1, 2, 3].map((size) => <option key={size} value={size}>{size} {size === 1 ? "guest" : "guests"}</option>)}</select></label>
       </div>}
       {findingAppointment && <section className="admin-availability" aria-labelledby="admin-availability-title">
         <div className="admin-availability-heading">
@@ -359,8 +378,12 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
                 <span className="admin-selected-name">{label}</span>
                 <span className="admin-selected-meta">{selectedServiceDuration(service, activeAddOns[id])} min</span>
               </div>
-              <strong className="admin-selected-price">${selectedServicePrice(service, activeAddOns[id])}</strong>
+              <strong className={`admin-selected-price${priceOverrideCents[activeGuest]?.[id] !== undefined ? " is-custom" : ""}`}>${linePrice(activeGuest, id).toFixed(2)}</strong>
               <div className="admin-selected-actions">
+                <label className="admin-selected-custom-price">
+                  <span aria-hidden="true">$</span>
+                  <input type="number" inputMode="decimal" min="0" max="99999" step="0.01" value={priceInputs[activeGuest]?.[id] ?? ""} onChange={(event) => changeLinePrice(id, event.target.value)} placeholder={selectedServicePrice(service, activeAddOns[id]).toFixed(2)} disabled={Boolean(squareOrderId)} aria-label={`Custom price for ${label}`} title="Custom price for this appointment only" />
+                </label>
                 {addOn && <button type="button" className={`admin-selected-addon${addOnOn ? " is-on" : ""}`} aria-pressed={addOnOn} onClick={() => toggleAddOn(id)} disabled={Boolean(squareOrderId)}>
                   {addOnOn ? "−" : "+"} {addOn.nameEn} (+${addOn.priceCad} / +{addOn.durationMinutes} min)
                 </button>}
@@ -388,7 +411,7 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
       </div>
       {squareOrderId && <p className="admin-square-order-confirmation" role="status"><strong>Square order recorded for this checkout.</strong><span>Square order: {squareOrderId}</span></p>}
       {paymentAction}
-      <div className="admin-drawer-bill"><BackupBill language="en" date={billDate} time={billTime} selections={serviceIds} serviceAddOns={addOns} technicians={mode === "appointment" ? technicians.slice(0, serviceIds.length) : Array.from({ length: serviceIds.length }, (_, index) => initialTechnicians[index] || (index === 0 ? technician : "Unassigned"))} customerName={walkIn ? name : customerName} customerPhone={walkIn ? phone : customerPhone} bookingId={bookingId} terminalEnabled={!checkedOut} manualDiscountAmount={manualDiscountAmount} squareServiceReference={squareServiceReference} onBillSelectionChange={handleBillSelectionChange} triggerLabel={checkedOut ? "View receipt" : "Check out / Bill"} onMarkCheckedOut={checkedOut ? undefined : recordCheckout} markCheckedOutLabel="Save checkout & mark paid" squarePayment={squarePayment} onSyncFromSquare={onSyncFromSquare} /></div>
+      <div className="admin-drawer-bill"><BackupBill language="en" date={billDate} time={billTime} selections={serviceIds} serviceAddOns={addOns} priceOverrides={priceOverrideCents} technicians={mode === "appointment" ? technicians.slice(0, serviceIds.length) : Array.from({ length: serviceIds.length }, (_, index) => initialTechnicians[index] || (index === 0 ? technician : "Unassigned"))} customerName={walkIn ? name : customerName} customerPhone={walkIn ? phone : customerPhone} bookingId={bookingId} terminalEnabled={!checkedOut} manualDiscountAmount={manualDiscountAmount} squareServiceReference={squareServiceReference} onBillSelectionChange={handleBillSelectionChange} triggerLabel={checkedOut ? "View receipt" : "Check out / Bill"} onMarkCheckedOut={checkedOut ? undefined : recordCheckout} markCheckedOutLabel="Save checkout & mark paid" squarePayment={squarePayment} onSyncFromSquare={onSyncFromSquare} /></div>
       <div className="admin-drawer-footer">
         <button className="admin-secondary-button" type="button" onClick={onCancel} disabled={submitting}>Cancel</button>
         <button className="admin-primary-button" type="button" onClick={save} disabled={submitting}>{submitting ? "Syncing to Square…" : walkIn && mode === "appointment" ? "Book appointment" : walkIn ? "Create ticket" : "Save services"}</button>
