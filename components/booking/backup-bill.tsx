@@ -69,7 +69,7 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
 <html lang="${lang}">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=384,initial-scale=1">
   <title>Tui Nail Spa receipt</title>
   <style>
     @page {
@@ -82,8 +82,8 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
       overflow-wrap: break-word;
     }
     html, body {
-      width: 48mm;
-      max-width: 48mm;
+      width: 384px;
+      max-width: 384px;
       margin: 0;
       padding: 0;
       background: #ffffff;
@@ -94,61 +94,61 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
     }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
-      font-size: 13px;
+      font-size: 16px;
       font-weight: 700;
-      line-height: 1.28;
+      line-height: 1.3;
     }
     .receipt {
-      width: 48mm;
-      max-width: 48mm;
+      width: 384px;
+      max-width: 384px;
       margin: 0;
-      padding: 1mm 1.5mm 2mm 1mm;
+      padding: 6px 10px 12px 6px;
     }
     .header-top {
       text-align: center;
-      padding-bottom: 1.5mm;
+      padding-bottom: 6px;
       border-bottom: 1px dashed #000000;
     }
     .brand-title {
-      font-size: 18px;
+      font-size: 24px;
       font-weight: 900;
       line-height: 1.2;
       color: #000000;
     }
     .order-meta {
-      margin-top: 1mm;
-      font-size: 12px;
+      margin-top: 4px;
+      font-size: 15px;
       font-weight: 700;
       line-height: 1.25;
       color: #000000;
       font-variant-numeric: tabular-nums;
     }
     .addr {
-      padding: 1.5mm 0;
+      padding: 6px 0;
       border-bottom: 1px dashed #000000;
     }
     .addr small {
       display: block;
-      font-size: 11px;
+      font-size: 14px;
       font-weight: 700;
-      line-height: 1.28;
+      line-height: 1.3;
       color: #000000;
       font-variant-numeric: tabular-nums;
     }
     .guest {
-      padding: 1.5mm 0;
+      padding: 8px 0;
       border-bottom: 2px solid #000000;
     }
     .guest-name {
-      font-size: 17px;
+      font-size: 22px;
       font-weight: 900;
       line-height: 1.2;
       color: #000000;
     }
     .meta {
-      margin-top: 0.5mm;
-      margin-bottom: 1.5mm;
-      font-size: 12px;
+      margin-top: 2px;
+      margin-bottom: 8px;
+      font-size: 15px;
       font-weight: 700;
       color: #000000;
     }
@@ -156,9 +156,9 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
-      gap: 2mm;
-      margin: 2mm 0;
-      padding-bottom: 1.5mm;
+      gap: 10px;
+      margin: 8px 0;
+      padding-bottom: 6px;
       border-bottom: 1px dotted #000000;
     }
     .item:last-child {
@@ -170,52 +170,52 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
       min-width: 0;
     }
     .item-title {
-      font-size: 16px;
+      font-size: 21px;
       font-weight: 900;
-      line-height: 1.2;
+      line-height: 1.25;
       color: #000000;
     }
     .item-addon {
-      margin-top: 0.5mm;
-      font-size: 13px;
+      margin-top: 2px;
+      font-size: 17px;
       font-weight: 800;
-      line-height: 1.2;
+      line-height: 1.25;
       color: #000000;
     }
     .item-meta {
-      margin-top: 0.5mm;
-      font-size: 12px;
+      margin-top: 2px;
+      font-size: 15px;
       font-weight: 700;
-      line-height: 1.2;
+      line-height: 1.25;
       color: #000000;
     }
     .item-price {
       flex: 0 0 auto;
       white-space: nowrap;
       text-align: right;
-      font-size: 16px;
+      font-size: 21px;
       font-weight: 900;
-      line-height: 1.2;
+      line-height: 1.25;
       color: #000000;
       font-variant-numeric: tabular-nums;
     }
     .totals {
-      padding-top: 1.5mm;
+      padding-top: 8px;
     }
     .row {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
-      gap: 3mm;
-      margin: 1mm 0;
-      font-size: 12px;
+      gap: 12px;
+      margin: 4px 0;
+      font-size: 17px;
       font-weight: 700;
       color: #000000;
     }
     .row span {
       flex: 1 1 auto;
       min-width: 0;
-      line-height: 1.2;
+      line-height: 1.25;
     }
     .row b {
       flex: 0 0 auto;
@@ -223,38 +223,35 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
       font-variant-numeric: tabular-nums;
     }
     .grand {
-      margin-top: 1.5mm;
-      padding-top: 1.5mm;
-      border-top: 1.5px solid #000000;
-      font-size: 17px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 2px solid #000000;
+      font-size: 23px;
       font-weight: 900;
     }
     .grand span, .grand b {
-      font-size: 17px;
+      font-size: 23px;
       font-weight: 900;
     }
     .meta-line {
-      margin-top: 1.5mm;
-      padding-top: 1.5mm;
+      margin-top: 8px;
+      padding-top: 8px;
       border-top: 1px dashed #000000;
-      font-size: 10px;
+      font-size: 14px;
       font-weight: 700;
-      line-height: 1.25;
+      line-height: 1.3;
       color: #000000;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
     }
     .footer {
-      padding-top: 1.5mm;
+      padding-top: 8px;
       border-top: 1px dashed #000000;
-      margin-top: 1.5mm;
+      margin-top: 8px;
     }
     .policy {
       text-align: left;
-      font-size: 10px;
-      font-weight: 600;
-      line-height: 1.25;
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1.3;
       color: #000000;
     }
   </style>
