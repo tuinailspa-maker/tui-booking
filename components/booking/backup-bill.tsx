@@ -113,6 +113,12 @@ function sanitizeCustomTip(raw: string) {
   return Number.isFinite(parsed) && parsed > 0 ? toCents(parsed) : 0;
 }
 
+function parseOverridePrice(raw: string | undefined): number | null {
+  if (raw === undefined || raw.trim() === "") return null;
+  const parsed = Number(raw.replace(",", "."));
+  return Number.isFinite(parsed) && parsed >= 0 ? toCents(parsed) : null;
+}
+
 function formatReceiptTimestamp(date: string, time: string) {
   const dateMatch = /^(\d{4}-\d{2}-\d{2})$/.exec(date.trim());
   const timeMatch = /^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i.exec(time.trim());
@@ -157,7 +163,7 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
         technician: "Technician",
         minutes: "min",
         subtotal: "Purchase Subtotal",
-        discount: "Discount",
+        discount: "Discount / Rabais",
         tps: "TPS (5%)",
         tvq: "TVQ (9.975%)",
         beforeTip: "Total before tip",
@@ -175,7 +181,7 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
         technician: "Technicienne",
         minutes: "min",
         subtotal: "Sous-total",
-        discount: "Remise",
+        discount: "Discount / Rabais",
         tps: "TPS (5%)",
         tvq: "TVQ (9,975%)",
         beforeTip: "Total avant pourboire",
@@ -425,8 +431,8 @@ export function buildPrintableReceiptHtml(receiptData: StarReceiptData, lang: La
     </div>
     ${guestRows}
     <section class="totals">
-      <div class="row"><span>${escapeHtml(copy.subtotal)}</span><b>${money(receiptData.subtotal)}</b></div>
       ${discountRow}
+      <div class="row"><span>${escapeHtml(copy.subtotal)}</span><b>${money(receiptData.subtotal)}</b></div>
       <div class="row"><span>${escapeHtml(copy.tvq)}</span><b>${money(receiptData.tvq)}</b></div>
       <div class="row"><span>${escapeHtml(copy.tps)}</span><b>${money(receiptData.tps)}</b></div>
       <div class="row"><span>${escapeHtml(copy.tip)}</span><b>${money(receiptData.tip)}</b></div>
@@ -471,6 +477,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
     setCustomTip(squarePayment.tipCents > 0 ? (squarePayment.tipCents / 100).toFixed(2) : "");
   }
   const [customSubtotal, setCustomSubtotal] = useState("");
+  const [itemPriceOverrides, setItemPriceOverrides] = useState<Record<string, string>>({});
   const [paymentMethod, setPaymentMethod] = useState<"Interac" | "Card" | "Cash">("Card");
   const [paymentAuth, setPaymentAuth] = useState("");
   const [paymentDateTime, setPaymentDateTime] = useState("");
@@ -503,6 +510,28 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
   const money = (amount: number) =>
     new Intl.NumberFormat(text.currencyLocale, { style: "currency", currency: "CAD" }).format(amount);
 
+  function overrideKey(guestIndex: number, serviceId: string) {
+    return `${guestIndex}:${serviceId}`;
+  }
+
+  function itemEffectivePrice(guestIndex: number, serviceId: string, addOnKey?: ServiceAddOnKey) {
+    const service = serviceById.get(serviceId);
+    if (!service) return 0;
+    const override = parseOverridePrice(itemPriceOverrides[overrideKey(guestIndex, serviceId)]);
+    return override !== null ? override : selectedServicePrice(service, addOnKey);
+  }
+
+  function changeItemOverridePrice(guestIndex: number, serviceId: string, raw: string) {
+    const sanitized = raw.replace(/[^0-9.,]/g, "");
+    const key = overrideKey(guestIndex, serviceId);
+    setItemPriceOverrides((prev) => {
+      const next = { ...prev };
+      if (sanitized === "") delete next[key];
+      else next[key] = sanitized;
+      return next;
+    });
+  }
+
   const currentSelections = billSelections[activeBillGuest] ?? [];
   const currentAddOns = billServiceAddOns[activeBillGuest] ?? {};
   const visibleServices = allServices.filter((service) => serviceDisplayName(service, receiptLanguage).toLowerCase().includes(catalogSearch.toLowerCase()));
@@ -510,17 +539,36 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
     const service = serviceById.get(id);
     return service ? [{ service, addOnKey: billServiceAddOns[guestIndex]?.[id] }] : [];
   }));
+
+  const hasItemOverrides = guests.some((items, guestIndex) =>
+    items.some(({ service }) => parseOverridePrice(itemPriceOverrides[overrideKey(guestIndex, service.id)]) !== null)
+  );
+  const itemsTotalCents = guests.reduce(
+    (sum, items, guestIndex) =>
+      sum + items.reduce((guestSum, { service, addOnKey }) => guestSum + Math.round(itemEffectivePrice(guestIndex, service.id, addOnKey) * 100), 0),
+    0
+  );
+  const effectiveSubtotalOverrideCents = customSubtotal
+    ? Math.round(sanitizeCustomTip(customSubtotal) * 100)
+    : hasItemOverrides
+      ? Math.max(0, itemsTotalCents - Math.round(manualDiscountAmount * 100))
+      : null;
+
   const billInput: BillInput = {
     selections: billSelections,
     addOns: billServiceAddOns,
     manualDiscountCents: Math.round(manualDiscountAmount * 100),
-    subtotalOverrideCents: customSubtotal ? Math.round(sanitizeCustomTip(customSubtotal) * 100) : null,
+    subtotalOverrideCents: effectiveSubtotalOverrideCents,
     tipChoice,
     customTipCents: Math.round(sanitizeCustomTip(customTip) * 100),
   };
   const bill = calculateBill(billInput);
   const subtotal = centsToDollars(bill.subtotalCents);
-  const discountAmount = centsToDollars(bill.discountCents ?? Math.round(manualDiscountAmount * 100));
+  const discountAmount = centsToDollars(
+    bill.discountCents > 0
+      ? bill.discountCents
+      : Math.round(manualDiscountAmount * 100) || (squarePayment?.discountCents ?? 0)
+  );
   const tps = centsToDollars(bill.tpsCents);
   const tvq = centsToDollars(bill.tvqCents);
   const totalBeforeTip = centsToDollars(bill.totalBeforeTipCents);
@@ -546,6 +594,9 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
       delete remaining[serviceId];
       return remaining;
     });
+    if (!nextSelections[activeBillGuest]?.includes(serviceId)) {
+      changeItemOverridePrice(activeBillGuest, serviceId, "");
+    }
     updateBillSelections(nextSelections, nextAddOns);
   }
 
@@ -761,12 +812,13 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
       items: items.map(({ service, addOnKey }) => ({
         name: serviceDisplayName(service, receiptLanguage),
         duration: selectedServiceDuration(service, addOnKey),
-        price: selectedServicePrice(service, addOnKey),
+        price: itemEffectivePrice(index, service.id, addOnKey),
         ...(service.addOn && service.addOn.key === addOnKey ? { addOnName: receiptLanguage === "en" ? service.addOn.nameEn : service.addOn.nameFr, addOnPrice: service.addOn.priceCad } : {}),
       })),
     })),
     subtotal,
     discount: discountAmount,
+    discountLabel: "Discount / Rabais",
     tps,
     tvq,
     tip: tipAmount,
@@ -809,11 +861,11 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
       ...(receiptDateTime ? [`${text.date}: ${receiptDateTime}`] : []),
       ...guests.flatMap((items, index) => [
         receiptGuestName(index),
-        ...items.map((item) => `  ${serviceDisplayNameWithAddOn(item.service, receiptLanguage, item.addOnKey)} (${selectedServiceDuration(item.service, item.addOnKey)} ${text.minutes}) — ${money(selectedServicePrice(item.service, item.addOnKey))}`),
+        ...items.map((item) => `  ${serviceDisplayNameWithAddOn(item.service, receiptLanguage, item.addOnKey)} (${selectedServiceDuration(item.service, item.addOnKey)} ${text.minutes}) — ${money(itemEffectivePrice(index, item.service.id, item.addOnKey))}`),
       ]),
       "",
-      `${text.subtotal}: ${money(subtotal)}`,
       ...(discountAmount > 0 ? [`${text.discount}: -${money(discountAmount)}`] : []),
+      `${text.subtotal}: ${money(subtotal)}`,
       `${text.tps}: ${money(tps)}`,
       `${text.tvq}: ${money(tvq)}`,
       `${text.beforeTip}: ${money(totalBeforeTip)}`,
@@ -892,10 +944,28 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
               {visibleServices.map((service) => {
                 const selected = currentSelections.includes(service.id);
                 const addOnKey = currentAddOns[service.id] ?? "";
+                const defaultPrice = selectedServicePrice(service, addOnKey);
+                const effectivePrice = itemEffectivePrice(activeBillGuest, service.id, addOnKey);
+                const customPriceRaw = itemPriceOverrides[overrideKey(activeBillGuest, service.id)] ?? "";
                 return <article className="bill-catalog-item" key={service.id}>
                   <button type="button" aria-pressed={selected} onClick={() => toggleBillService(service.id)}>
-                    <span>{serviceDisplayName(service, receiptLanguage)}</span><strong>{money(selectedServicePrice(service, addOnKey))}</strong>
+                    <span>{serviceDisplayName(service, receiptLanguage)}</span><strong>{money(effectivePrice)}</strong>
                   </button>
+                  {selected && (
+                    <label>
+                      {receiptLanguage === "en" ? "Custom price for this bill" : "Prix modifié pour ce reçu"}
+                      <span className="bill-custom-input">
+                        <span aria-hidden="true">$</span>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={customPriceRaw}
+                          placeholder={defaultPrice.toFixed(2)}
+                          onChange={(event) => changeItemOverridePrice(activeBillGuest, service.id, event.target.value)}
+                        />
+                      </span>
+                    </label>
+                  )}
                   {selected && service.addOn && <label>{receiptLanguage === "en" ? "Optional add-on" : "Supplément facultatif"}
                     <select value={addOnKey} onChange={(event) => changeBillAddOn(service.id, event.target.value as ServiceAddOnKey | "")}>
                       <option value="">{receiptLanguage === "en" ? "No add-on" : "Aucun supplément"}</option>
@@ -917,14 +987,14 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, te
                 {items.map((item) => (
                   <div className="print-receipt-row" key={item.service.id}>
                     <span>{serviceDisplayName(item.service, receiptLanguage)}{item.service.addOn && item.service.addOn.key === item.addOnKey && <small>{receiptLanguage === "en" ? item.service.addOn.nameEn : item.service.addOn.nameFr} +{money(item.service.addOn.priceCad)}</small>}<small>{selectedServiceDuration(item.service, item.addOnKey)} {text.minutes}</small></span>
-                    <strong>{money(selectedServicePrice(item.service, item.addOnKey))}</strong>
+                    <strong>{money(itemEffectivePrice(index, item.service.id, item.addOnKey))}</strong>
                   </div>
                 ))}
               </section>
             ))}
             <section className="print-receipt-totals">
+              {discountAmount > 0 && <div className="print-receipt-row"><span>Discount / Rabais</span><strong>-{money(discountAmount)}</strong></div>}
               <div className="print-receipt-row"><span>Purchase Subtotal</span><strong>{money(subtotal)}</strong></div>
-              {discountAmount > 0 && <div className="print-receipt-row"><span>{text.discount}</span><strong>-{money(discountAmount)}</strong></div>}
               <div className="print-receipt-row"><span>TVQ (9.975%)</span><strong>{money(tvq)}</strong></div>
               <div className="print-receipt-row"><span>TPS (5%)</span><strong>{money(tps)}</strong></div>
               <div className="print-receipt-row"><span>Tip</span><strong>{money(tipAmount)}</strong></div>
