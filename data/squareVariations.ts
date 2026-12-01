@@ -1,5 +1,5 @@
 import { SQUARE_API_VERSION } from "@/data/squareConfig";
-import { SURCHARGE_SKU_MARKER, resolveServiceVariation, squareSurchargeSkuFor, surchargeLinkKey } from "@/data/squareServiceMap";
+import { SURCHARGE_SKU_MARKER, SQUARE_SKU_PREFIX, resolveServiceVariation, squareSurchargeSkuFor, surchargeLinkKey } from "@/data/squareServiceMap";
 import { allServices } from "@/data/serviceTree";
 import { linkServicesByName, variationNameKeys } from "@/data/squareNameLinks";
 
@@ -7,6 +7,10 @@ const PRODUCTION_URL = "https://connect.squareup.com/v2";
 const SANDBOX_URL = "https://connect.squareupsandbox.com/v2";
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const PREFERRED_SERVICE_NAMES = new Set(["web appointment", "online booking"]);
+
+function normalizeCatalogName(value: string) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
 
 type SquareCatalogVariation = {
   id?: string;
@@ -166,8 +170,19 @@ export async function getServiceVariationLinks(): Promise<Map<string, SquareServ
     const variation = resolveServiceVariation(service.id, bySku, byId);
     if (variation) links.set(service.id, variation);
     if (service.addOn) {
-      const surcharge = bySku.get(squareSurchargeSkuFor(service.id, service.addOn.key));
-      if (surcharge) links.set(surchargeLinkKey(service.id, service.addOn.key), surcharge);
+      const addOn = service.addOn;
+      const expectedSku = squareSurchargeSkuFor(service.id, addOn.key);
+      const englishName = `${service.displayNameEn ?? service.nameEn} + ${addOn.nameEn}`;
+      const frenchName = `${service.displayNameFr ?? service.nameFr} + ${addOn.nameFr}`;
+      const expectedNames = new Set([englishName, frenchName, `${englishName} — ${frenchName}`].map(normalizeCatalogName));
+      const untaggedMatches = variations.filter((candidate) => {
+        if (!expectedNames.has(normalizeCatalogName(candidate.variationName))) return false;
+        if (candidate.sku?.startsWith(SQUARE_SKU_PREFIX) && candidate.sku !== expectedSku) return false;
+        return candidate.priceCents === Math.round(addOn.priceCad * 100)
+          && candidate.durationMinutes === addOn.durationMinutes;
+      });
+      const surcharge = bySku.get(expectedSku) ?? (untaggedMatches.length === 1 ? untaggedMatches[0] : undefined);
+      if (surcharge) links.set(surchargeLinkKey(service.id, addOn.key), surcharge);
     }
   }
 
