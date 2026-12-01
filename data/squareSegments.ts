@@ -1,6 +1,6 @@
 import { buildBillLines } from "@/data/billing";
 import { serviceById, type ServiceAddOnKey } from "@/data/serviceTree";
-import { surchargeLinkKey } from "@/data/squareServiceMap";
+import { squareAddonVariationLinkKey, surchargeLinkKey } from "@/data/squareServiceMap";
 import type { SquareServiceVariation } from "@/data/squareVariations";
 
 export type AppointmentSegment = { duration_minutes: number; service_variation_id: string; service_variation_version: number; team_member_id: string };
@@ -45,15 +45,17 @@ export function buildGuestSegments(
       continue;
     }
     const requestedAddOnMinutes = line.addOnKey && service.addOn ? service.addOn.durationMinutes : 0;
-    const surcharge = line.addOnKey ? live.get(surchargeLinkKey(line.serviceId, line.addOnKey)) : undefined;
+    const surchargeCandidates = line.addOnKey
+      ? [live.get(squareAddonVariationLinkKey(line.addOnKey)), live.get(surchargeLinkKey(line.serviceId, line.addOnKey))]
+      : [];
+    const surcharge = surchargeCandidates.find((candidate) =>
+      candidate?.priceCents === line.addOnPriceCents && candidate.durationMinutes === requestedAddOnMinutes,
+    );
     if (line.addOnKey && service.addOn && variation.priceCents !== line.basePriceCents) {
       throw new SegmentMappingError("SERVICE_PRICE_MISMATCH", line.serviceId, `Square's base price for "${line.nameEn}" does not match the salon menu. Sync the Square catalog before booking this add-on.`);
     }
-    if (line.addOnKey && service.addOn && surcharge && surcharge.priceCents !== line.addOnPriceCents) {
-      throw new SegmentMappingError("SURCHARGE_PRICE_MISMATCH", surchargeLinkKey(line.serviceId, line.addOnKey), `Square's ${service.addOn.nameEn} price does not match the salon menu. Sync the Square catalog before booking this add-on.`);
-    }
-    // Optional surcharge variations are not required for an appointment: preserve the add-on's
-    // full duration on the base service segment. The seller note retains the add-on and its price.
+    // Missing or stale add-on catalog variations never block a booking; keep the option in the
+    // seller note and fold its booked minutes into the base segment until a matching variation syncs.
     const addOnMinutes = surcharge ? requestedAddOnMinutes : 0;
     segments.push({ duration_minutes: line.durationMinutes - addOnMinutes, service_variation_id: variation.variationId, service_variation_version: variation.version, team_member_id: teamMemberId });
     if (line.addOnKey && surcharge) {

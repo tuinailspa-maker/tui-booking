@@ -1,12 +1,18 @@
 import { SQUARE_API_VERSION } from "@/data/squareConfig";
-import { SURCHARGE_SKU_MARKER, SQUARE_SKU_PREFIX, resolveServiceVariation, squareSurchargeSkuFor, surchargeLinkKey } from "@/data/squareServiceMap";
-import { allServices } from "@/data/serviceTree";
+import { SURCHARGE_SKU_MARKER, SQUARE_SKU_PREFIX, resolveServiceVariation, squareAddonVariationLinkKey, squareSurchargeSkuFor, surchargeLinkKey } from "@/data/squareServiceMap";
+import { allServices, type ServiceAddOnKey } from "@/data/serviceTree";
 import { linkServicesByName, variationNameKeys } from "@/data/squareNameLinks";
 
 const PRODUCTION_URL = "https://connect.squareup.com/v2";
 const SANDBOX_URL = "https://connect.squareupsandbox.com/v2";
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const PREFERRED_SERVICE_NAMES = new Set(["web appointment", "online booking"]);
+const ADD_ON_VARIATION_TARGETS: Record<ServiceAddOnKey, { names: string[]; priceCents: number; durationMinutes: number }> = {
+  "extra-calcium-gel": { names: ["Extra Strong Calcium Gel", "Gel calcium extra-fort"], priceCents: 500, durationMinutes: 10 },
+  "length-ml": { names: ["M/L Length"], priceCents: 1000, durationMinutes: 15 },
+  "over-3-weeks": { names: ["Over 3 Weeks"], priceCents: 500, durationMinutes: 15 },
+  "extra-callus-remover": { names: ["Extra Callus Remover Heels / Callosités talons", "Extra Callus Remover Heels", "Callosités talons"], priceCents: 2000, durationMinutes: 15 },
+};
 
 function normalizeCatalogName(value: string) {
   return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -197,6 +203,21 @@ export async function getServiceVariationLinks(): Promise<Map<string, SquareServ
     new Set([...links.values()].map((variation) => variation.variationId)),
   );
   for (const [serviceId, variation] of nameLinks) links.set(serviceId, variation);
+
+  for (const [addOnKey, target] of Object.entries(ADD_ON_VARIATION_TARGETS) as [ServiceAddOnKey, (typeof ADD_ON_VARIATION_TARGETS)[ServiceAddOnKey]][]) {
+    for (const name of target.names) {
+      const expectedName = normalizeCatalogName(name);
+      const matches = variations.filter((variation) =>
+        (normalizeCatalogName(variation.serviceName) === expectedName || normalizeCatalogName(variation.variationName) === expectedName)
+        && variation.priceCents === target.priceCents
+        && variation.durationMinutes === target.durationMinutes,
+      );
+      if (matches.length === 1) {
+        links.set(squareAddonVariationLinkKey(addOnKey), matches[0]);
+        break;
+      }
+    }
+  }
   return links;
 }
 
