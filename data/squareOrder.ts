@@ -11,6 +11,7 @@ export type SquareOrderOptions = {
   includeTipAsServiceCharge: boolean;
   metadata?: Record<string, string>;
   technicians?: string[];
+  customerName?: string;
 };
 
 /** Internal service id -> its live Square variation. */
@@ -78,6 +79,17 @@ export function buildSquareOrder(bill: BillTotals, live: Map<string, SquareServi
   return {
     location_id: options.locationId,
     reference_id: options.referenceId.slice(0, 40),
+    state: "OPEN",
+    fulfillments: [{
+      uid: "tui-pickup",
+      type: "PICKUP",
+      state: "PROPOSED",
+      pickup_details: {
+        recipient: { display_name: options.customerName?.trim() || "Tui Nail Spa guest" },
+        schedule_type: "ASAP",
+        pickup_at: new Date().toISOString(),
+      },
+    }],
     line_items: lineItems,
     ...(discounts.length ? { discounts } : {}),
     taxes: [

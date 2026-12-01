@@ -149,6 +149,7 @@ async function createOpenMergedOrder(primaryBookingId: string, secondaryBookingI
     includeTipAsServiceCharge: false,
     metadata,
     technicians: payload.technicians,
+    customerName: payload.customerName,
   });
   const idempotencyKey = createHash("sha256").update(JSON.stringify({ operationId, primaryBookingId, secondaryBookingIds: [...secondaryBookingIds].sort(), bill: payload.bill, technicians: payload.technicians, guestNames: payload.guestNames, customerName: payload.customerName })).digest("hex").slice(0, 45);
   const result = await squareRequest<{ order?: Record<string, unknown> & { id?: string } }>("/orders", "POST", {
@@ -156,12 +157,6 @@ async function createOpenMergedOrder(primaryBookingId: string, secondaryBookingI
     order: {
       ...orderInput,
       state: "OPEN",
-      fulfillments: [{
-        uid: "tui-merged-pickup",
-        type: "PICKUP",
-        state: "PROPOSED",
-        pickup_details: { recipient: { display_name: payload.customerName || "Tui Nail Spa guest" }, schedule_type: "ASAP" },
-      }],
     },
   });
   const order = result.order;

@@ -202,6 +202,7 @@ async function createItemizedOrder(input: TerminalCheckoutInput, bill: BillTotal
         includeTipAsServiceCharge: false,
         metadata: { ...(input.customerName ? { customer_name: input.customerName } : {}), ...(input.customerPhone ? { customer_phone: input.customerPhone } : {}) },
         technicians: input.technicians,
+        customerName: input.customerName,
       }),
     }),
   });

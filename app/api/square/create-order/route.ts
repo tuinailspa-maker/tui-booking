@@ -98,17 +98,24 @@ export async function POST(request: Request) {
   const order = {
     location_id: process.env.SQUARE_LOCATION_ID,
     reference_id: referenceId,
+    state: "OPEN",
+    fulfillments: [{
+      uid: "tui-pickup",
+      type: "PICKUP",
+      state: "PROPOSED",
+      pickup_details: {
+        recipient: { display_name: customerName, phone_number: customerPhone },
+        schedule_type: "ASAP",
+        pickup_at: new Date().toISOString(),
+      },
+    }],
     line_items: Array.from(lineItemsByKey.values()).map((item) => ({ ...item, base_price_money: { ...item.base_price_money, amount: Number(item.base_price_money.amount) } })),
     discounts,
     taxes: [
       { uid: "tui-gst", name: "GST 5%", type: "ADDITIVE", scope: "ORDER", percentage: "5" },
       { uid: "tui-qst", name: "QST 9.975%", type: "ADDITIVE", scope: "ORDER", percentage: "9.975" },
     ],
-    fulfillments: [{
-      type: "PICKUP",
-      state: "PROPOSED",
-      pickup_details: { recipient: { display_name: customerName, phone_number: customerPhone } },
-    }],
+
   };
 
   try {
