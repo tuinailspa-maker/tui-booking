@@ -41,6 +41,16 @@ export type MergeAppointment = {
   highlightReason?: string;
 };
 
+export type MergeBillPayload = {
+  serviceIds: string[][];
+  addOns: Record<string, ServiceAddOnKey>[];
+  priceOverrides: Record<string, number>[];
+  manualDiscountCents: number;
+  technicians: string[];
+  guestNames: string[];
+  customerName: string;
+};
+
 type ServiceEditorProps = {
   initialServiceIds: string[][];
   initialAddOns: Record<string, ServiceAddOnKey>[];
@@ -70,8 +80,8 @@ type ServiceEditorProps = {
   mergeCandidates?: MergeAppointment[];
   mergedAppointments?: MergeAppointment[];
   mergedInto?: string;
-  onMergeAppointments?: (secondaryBookingIds: string[]) => Promise<void>;
-  onUnmergeAppointment?: (secondaryBookingId: string) => Promise<void>;
+  onMergeAppointments?: (secondaryBookingIds: string[], bill: MergeBillPayload) => Promise<void>;
+  onUnmergeAppointment?: (secondaryBookingId: string, bill: MergeBillPayload) => Promise<void>;
 };
 
 async function fetchSlotAvailability([url, date, partySize, durationMinutes]: readonly [string, string, number, number]): Promise<Record<string, string[]>> {
@@ -200,12 +210,36 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
     })).join(" · ") || "Unmapped service";
   }
 
+  function mergeBillPayload(nextServiceIds: string[][], nextAddOns: Record<string, ServiceAddOnKey>[], nextTechnicians: string[], nextGuestNames: string[], nextPriceOverrides: Record<string, number>[]): MergeBillPayload {
+    return {
+      serviceIds: nextServiceIds,
+      addOns: nextAddOns,
+      priceOverrides: nextPriceOverrides,
+      manualDiscountCents: Math.round(manualDiscountAmount * 100),
+      technicians: nextTechnicians,
+      guestNames: nextGuestNames,
+      customerName: customerName.trim() || name.trim(),
+    };
+  }
+
   async function mergeSelectedAppointments() {
     if (!onMergeAppointments || selectedMergeIds.length === 0 || mergeGroupGuestCount + selectedMergeGuests > MAX_BILL_GUESTS || mergeBusy) return;
+    const selectedCandidates = mergeCandidates.filter((candidate) => selectedMergeIds.includes(candidate.id));
+    const nextServiceIds = [...serviceIds, ...selectedCandidates.flatMap((candidate) => candidate.serviceIds)];
+    const nextAddOns = [...addOns, ...selectedCandidates.flatMap((candidate) => candidate.addOns)];
+    const nextPriceOverrides = [...priceOverrideCents, ...selectedCandidates.flatMap((candidate) => candidate.serviceIds.map(() => ({})))];
+    const nextTechnicians = [
+      ...technicians.slice(0, serviceIds.length),
+      ...selectedCandidates.flatMap((candidate) => candidate.serviceIds.map((_, index) => candidate.technicians[index] ?? candidate.technicians[0] ?? "Unassigned")),
+    ];
+    const nextGuestNames = [
+      ...Array.from({ length: serviceIds.length }, (_, index) => guestNames[index] ?? `Guest ${index + 1}`),
+      ...selectedCandidates.flatMap((candidate) => candidate.guestNames.length ? candidate.guestNames : [candidate.customerName || "Guest"]),
+    ];
     setMergeBusy(true);
     setMergeError("");
     try {
-      await onMergeAppointments(selectedMergeIds);
+      await onMergeAppointments(selectedMergeIds, mergeBillPayload(nextServiceIds, nextAddOns, nextTechnicians, nextGuestNames, nextPriceOverrides));
       setSelectedMergeIds([]);
       setMergeSelectorOpen(false);
     } catch (error) {
@@ -217,10 +251,29 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
 
   async function unmergeAppointment(secondaryBookingId: string) {
     if (!onUnmergeAppointment || mergeBusy || checkedOut) return;
+    const primaryGuestCount = Math.max(1, serviceIds.length - mergedAppointments.reduce((sum, appointment) => sum + appointment.serviceIds.length, 0));
+    let guestOffset = primaryGuestCount;
+    const removedGuestIndices = new Set<number>();
+    for (const appointment of mergedAppointments) {
+      if (appointment.id === secondaryBookingId) {
+        for (let index = 0; index < appointment.serviceIds.length; index += 1) removedGuestIndices.add(guestOffset + index);
+      }
+      guestOffset += appointment.serviceIds.length;
+    }
+    const keptIndices = serviceIds.map((_, index) => index).filter((index) => !removedGuestIndices.has(index));
+    const nextGuestNames = keptIndices.map((index) => guestNames[index] ?? `Guest ${index + 1}`);
+    const nextTechnicians = keptIndices.map((index) => technicians[index] ?? initialTechnicians[index] ?? "Unassigned");
+    const nextPriceOverrides = keptIndices.map((index) => priceOverrideCents[index] ?? {});
     setMergeBusy(true);
     setMergeError("");
     try {
-      await onUnmergeAppointment(secondaryBookingId);
+      await onUnmergeAppointment(secondaryBookingId, mergeBillPayload(
+        keptIndices.map((index) => serviceIds[index]),
+        keptIndices.map((index) => addOns[index] ?? {}),
+        nextTechnicians,
+        nextGuestNames,
+        nextPriceOverrides,
+      ));
     } catch (error) {
       setMergeError(error instanceof Error ? error.message : "Could not unmerge this appointment.");
     } finally {
@@ -521,7 +574,7 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
       </div>
       {squareOrderId && <p className="admin-square-order-confirmation" role="status"><strong>Square order recorded for this checkout.</strong><span>Square order: {squareOrderId}</span></p>}
       {!mergedInto && !mergedAppointments.length && paymentAction}
-      {!mergedInto && <div className="admin-drawer-bill"><BackupBill language="en" date={billDate} time={billTime} selections={serviceIds} serviceAddOns={addOns} priceOverrides={priceOverrideCents} technicians={mode === "appointment" ? technicians.slice(0, serviceIds.length) : Array.from({ length: serviceIds.length }, (_, index) => initialTechnicians[index] || (index === 0 ? technician : "Unassigned"))} guestNames={guestNames} customerName={walkIn ? name : customerName} customerPhone={walkIn ? phone : customerPhone} bookingId={bookingId} terminalEnabled={!checkedOut} manualDiscountAmount={manualDiscountAmount} squareServiceReference={squareServiceReference} onBillSelectionChange={mergedAppointments.length ? undefined : handleBillSelectionChange} triggerLabel={checkedOut ? "View receipt" : "Check out / Bill"} mergeAction={mergeAction} onMarkCheckedOut={checkedOut ? undefined : recordCheckout} markCheckedOutLabel="Save checkout & mark paid" squarePayment={squarePayment} onSyncFromSquare={onSyncFromSquare} /></div>}
+      {!mergedInto && <div className="admin-drawer-bill"><BackupBill language="en" date={billDate} time={billTime} selections={serviceIds} serviceAddOns={addOns} priceOverrides={priceOverrideCents} technicians={mode === "appointment" ? technicians.slice(0, serviceIds.length) : Array.from({ length: serviceIds.length }, (_, index) => initialTechnicians[index] || (index === 0 ? technician : "Unassigned"))} guestNames={guestNames} customerName={walkIn ? name : customerName} customerPhone={walkIn ? phone : customerPhone} bookingId={bookingId} terminalEnabled={!checkedOut} allowPaymentLinkFallback={!mergedAppointments.length} manualDiscountAmount={manualDiscountAmount} squareServiceReference={squareServiceReference} onBillSelectionChange={mergedAppointments.length ? undefined : handleBillSelectionChange} triggerLabel={checkedOut ? "View receipt" : "Check out / Bill"} mergeAction={mergeAction} onMarkCheckedOut={checkedOut ? undefined : recordCheckout} markCheckedOutLabel="Save checkout & mark paid" squarePayment={squarePayment} onSyncFromSquare={onSyncFromSquare} /></div>}
       <div className="admin-drawer-footer">
         <button className="admin-secondary-button" type="button" onClick={onCancel} disabled={submitting}>Close</button>
         {!mergedInto && !mergedAppointments.length && <button className="admin-primary-button" type="button" onClick={save} disabled={submitting}>{submitting ? "Syncing to Square…" : walkIn && mode === "appointment" ? "Book appointment" : walkIn ? "Create ticket" : "Save services"}</button>}

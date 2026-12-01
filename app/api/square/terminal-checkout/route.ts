@@ -92,7 +92,7 @@ async function assertMergedBillIsComplete(input: TerminalCheckoutInput) {
   if (merge?.role === "primary" && input.bill.selections.length !== merge.guestCount) {
     throw new SquareError("This bill now includes merged appointments. Refresh the appointment and try again.", 409);
   }
-  return merge?.role === "primary";
+  return merge;
 }
 
 function serverBill(input: TerminalCheckoutInput) {
@@ -214,16 +214,26 @@ async function createItemizedOrder(input: TerminalCheckoutInput, bill: BillTotal
 
 async function createTerminalCheckout(input: TerminalCheckoutInput) {
   const locationId = process.env.SQUARE_LOCATION_ID!;
-  const isMergedBill = await assertMergedBillIsComplete(input);
+  const merge = await assertMergedBillIsComplete(input);
+  const isMergedBill = merge?.role === "primary";
   const bill = serverBill(input);
   const device = await resolveTerminalDevice(locationId);
 
-  // Attach the catalog-linked order only when Square's TPS/TVQ math matches the internal bill to the cent; otherwise charge the bill total directly.
-  const orderId = await createItemizedOrder(input, bill, locationId).catch((error) => {
-    if (isMergedBill) throw new SquareError("Square could not create the combined itemized order. Payment was not sent.", 502);
-    console.error("[square-terminal] Itemized order creation failed; charging bill total without order.", error instanceof Error ? error.message : error);
-    return null;
-  });
+  let orderId: string | null;
+  if (isMergedBill) {
+    if (!merge.combinedSquareOrderId) throw new SquareError("The merged Square order is missing. Refresh the appointment before checkout.", 409);
+    const orderResult = await squareRequest(`/orders/${encodeURIComponent(merge.combinedSquareOrderId)}`);
+    const order = isRecord(orderResult) && isRecord(orderResult.order) ? orderResult.order : null;
+    if (!order || order.state !== "OPEN") throw new SquareError("The merged Square order is no longer open in Square. Refresh the appointment before checkout.", 409);
+    assertSquareOrderMatchesBill(order, bill, false);
+    orderId = merge.combinedSquareOrderId;
+  } else {
+    // Attach the catalog-linked order only when Square's tax math matches; otherwise charge the standalone bill total directly.
+    orderId = await createItemizedOrder(input, bill, locationId).catch((error) => {
+      console.error("[square-terminal] Itemized order creation failed; charging bill total without order.", error instanceof Error ? error.message : error);
+      return null;
+    });
+  }
 
   const terminalResult = await squareRequest("/terminals/checkouts", {
     method: "POST",
@@ -249,7 +259,8 @@ async function createPaymentLink(body: Record<string, unknown>, origin: string) 
   const validated = validateCheckoutInput(body, false);
   if ("error" in validated) throw new SquareError(validated.error, 400);
   const input = validated.value;
-  await assertMergedBillIsComplete(input);
+  const merge = await assertMergedBillIsComplete(input);
+  if (merge?.role === "primary") throw new SquareError("This merged bill already has one open Square order. Complete it from Square Appointments or use the Terminal checkout.", 409);
   const bill = serverBill(input);
   const result = await squareRequest("/online-checkout/payment-links", {
     method: "POST",

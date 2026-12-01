@@ -1,7 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { and, asc, eq, inArray } from "drizzle-orm";
-import { MAX_BILL_GUESTS } from "@/data/billing";
+import { calculateBill, MAX_BILL_GUESTS, parseBillInput, type BillInput } from "@/data/billing";
+import { assertSquareOrderMatchesBill, buildSquareOrder, loadLiveVariations } from "@/data/squareOrder";
 import { isVerifiedOwner, verifyAdminSession } from "@/data/teamAccess";
 import { appointmentBillMerges, REPORT_USER_ID, reportsDb, serviceRevenueReports } from "@/data/reports-db";
 import { SQUARE_API_VERSION } from "@/data/squareConfig";
@@ -13,7 +14,171 @@ const INACTIVE_STATUSES = new Set(["CANCELLED_BY_CUSTOMER", "CANCELLED_BY_SELLER
 const squareBaseUrl = process.env.SQUARE_ENVIRONMENT === "sandbox" ? "https://connect.squareupsandbox.com/v2" : "https://connect.squareup.com/v2";
 
 type SquareBooking = { id?: string; start_at?: string; status?: string; seller_note?: string };
-type MergeRow = { primaryBookingId: string; secondaryBookingId: string; primaryGuestCount: number; secondaryGuestCount: number };
+type SquareOrder = { id: string; location_id?: string; state?: string; version?: number; reference_id?: string; note?: string; metadata?: Record<string, string>; total_paid_money?: { amount?: number }; tenders?: { id?: string }[] };
+type MergeRow = { primaryBookingId: string; secondaryBookingId: string; primaryGuestCount: number; secondaryGuestCount: number; combinedSquareOrderId: string | null };
+type MergeBillPayload = { bill: BillInput; technicians: string[]; guestNames: string[]; customerName: string };
+
+class SquareOrderError extends Error {
+  constructor(message: string, readonly status = 502) { super(message); }
+}
+
+function squareUrl() {
+  return process.env.SQUARE_ENVIRONMENT === "sandbox" ? "https://connect.squareupsandbox.com/v2" : "https://connect.squareup.com/v2";
+}
+
+async function squareRequest<T>(path: string, method: "GET" | "POST" | "PUT" = "GET", body?: unknown): Promise<T> {
+  const response = await fetch(`${squareUrl()}${path}`, {
+    method,
+    cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
+    headers: { Authorization: `Bearer ${process.env.SQUARE_ACCESS_TOKEN}`, "Square-Version": SQUARE_API_VERSION, ...(body ? { "Content-Type": "application/json" } : {}) },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail = Array.isArray(result?.errors) ? result.errors.map((entry: { detail?: string }) => entry.detail).filter(Boolean).join("; ") : "";
+    throw new SquareOrderError(detail || `Square returned HTTP ${response.status}.`, response.status);
+  }
+  return result as T;
+}
+
+function parseMergeBillPayload(input: Record<string, unknown>, expectedGuests: number): { value: MergeBillPayload } | { error: string } {
+  const parsed = parseBillInput(input);
+  if ("error" in parsed) return parsed;
+  if (parsed.value.selections.length !== expectedGuests) return { error: "The bill selections do not match the appointments being merged. Refresh and try again." };
+  const technicians = input.technicians;
+  const guestNames = input.guestNames;
+  if (!Array.isArray(technicians) || technicians.length !== expectedGuests || !technicians.every((value) => typeof value === "string") || !Array.isArray(guestNames) || guestNames.length !== expectedGuests || !guestNames.every((value) => typeof value === "string")) {
+    return { error: "Technician and guest assignments must match the merged appointments." };
+  }
+  return { value: {
+    bill: parsed.value,
+    technicians: technicians.map((value) => value.trim().slice(0, 60) || "Unassigned"),
+    guestNames: guestNames.map((value) => value.trim().slice(0, 100) || "Guest"),
+    customerName: typeof input.customerName === "string" ? input.customerName.trim().slice(0, 100) : "",
+  } };
+}
+
+async function searchAppointmentOrders(bookingIds: string[]) {
+  const orders: SquareOrder[] = [];
+  let cursor: string | undefined;
+  const query = {
+    location_ids: [process.env.SQUARE_LOCATION_ID],
+    limit: 500,
+    query: { filter: {
+      state_filter: { states: ["OPEN", "COMPLETED"] },
+      date_time_filter: { created_at: { start_at: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString(), end_at: new Date().toISOString() } },
+    } },
+    ...(cursor ? { cursor } : {}),
+  };
+  do {
+    const page = await squareRequest<{ orders?: SquareOrder[]; cursor?: string }>("/orders/search", "POST", { ...query, ...(cursor ? { cursor } : {}) });
+    orders.push(...(page.orders ?? []));
+    cursor = page.cursor;
+  } while (cursor);
+  const matches = (order: SquareOrder, bookingId: string) => order.reference_id === bookingId.slice(-40)
+    || order.metadata?.booking_id === bookingId
+    || Boolean(order.note?.includes(`Booking ${bookingId}`));
+  return orders.filter((order) => bookingIds.some((bookingId) => matches(order, bookingId)));
+}
+
+async function fetchSquareOrder(orderId: string) {
+  const result = await squareRequest<{ order?: SquareOrder & Record<string, unknown> }>(`/orders/${encodeURIComponent(orderId)}`);
+  if (!result.order?.id) throw new SquareOrderError(`Square order ${orderId} could not be retrieved.`);
+  return result.order;
+}
+
+async function completedPaymentOrderIds(orderIds: string[]) {
+  const pending = new Set(orderIds);
+  const completed = new Set<string>();
+  if (pending.size === 0) return completed;
+  const beginTime = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const endTime = new Date().toISOString();
+  let cursor: string | undefined;
+  do {
+    const query = new URLSearchParams({ location_id: process.env.SQUARE_LOCATION_ID!, begin_time: beginTime, end_time: endTime, sort_order: "DESC", limit: "100" });
+    if (cursor) query.set("cursor", cursor);
+    const page = await squareRequest<{ payments?: { order_id?: string; status?: string }[]; cursor?: string }>(`/payments?${query}`);
+    for (const payment of page.payments ?? []) if (payment.order_id && pending.has(payment.order_id) && payment.status === "COMPLETED") completed.add(payment.order_id);
+    if (completed.size === pending.size) break;
+    cursor = page.cursor;
+  } while (cursor);
+  return completed;
+}
+
+async function hasCompletedPayment(orderId: string) {
+  return (await completedPaymentOrderIds([orderId])).has(orderId);
+}
+
+async function cancelOpenSquareOrder(orderId: string) {
+  const order = await fetchSquareOrder(orderId);
+  if (order.location_id && order.location_id !== process.env.SQUARE_LOCATION_ID) throw new SquareOrderError("The Square order belongs to a different location and was not changed.", 409);
+  if ((order.total_paid_money?.amount ?? 0) > 0 || (order.tenders?.length ?? 0) > 0 || await hasCompletedPayment(orderId)) throw new SquareOrderError("An appointment already has a Square payment. It cannot be merged without risking a duplicate charge.", 409);
+  if (order.state === "CANCELED") return;
+  if (order.state !== "OPEN") throw new SquareOrderError("An appointment already has a completed Square order. It cannot be merged without risking a duplicate charge.", 409);
+  if (typeof order.version !== "number") throw new SquareOrderError("Square did not return the order version required to cancel it.");
+  const idempotencyKey = createHash("sha256").update(`tui-merge-cancel:${orderId}`).digest("hex").slice(0, 45);
+  await squareRequest(`/orders/${encodeURIComponent(orderId)}`, "PUT", { idempotency_key: idempotencyKey, order: { version: order.version, state: "CANCELED" } });
+}
+
+async function createOpenMergedOrder(primaryBookingId: string, secondaryBookingIds: string[], payload: MergeBillPayload, operationId: string) {
+  if (!process.env.SQUARE_LOCATION_ID) throw new SquareOrderError("Square location is not configured.", 503);
+  const bill = calculateBill(payload.bill);
+  if (bill.grandTotalCents <= 0) throw new SquareOrderError("The merged bill total must be greater than $0.00.", 400);
+  const metadata: Record<string, string> = {
+    booking_id: primaryBookingId,
+    tui_merged_order: "true",
+  };
+  const orderInput = buildSquareOrder(bill, await loadLiveVariations(), {
+    locationId: process.env.SQUARE_LOCATION_ID,
+    referenceId: primaryBookingId.slice(-40),
+    includeTipAsServiceCharge: false,
+    metadata,
+    technicians: payload.technicians,
+  });
+  const idempotencyKey = createHash("sha256").update(JSON.stringify({ operationId, primaryBookingId, secondaryBookingIds: [...secondaryBookingIds].sort(), bill: payload.bill, technicians: payload.technicians, guestNames: payload.guestNames, customerName: payload.customerName })).digest("hex").slice(0, 45);
+  const result = await squareRequest<{ order?: Record<string, unknown> & { id?: string } }>("/orders", "POST", {
+    idempotency_key: idempotencyKey,
+    order: {
+      ...orderInput,
+      state: "OPEN",
+      fulfillments: [{
+        uid: "tui-merged-pickup",
+        type: "PICKUP",
+        state: "PROPOSED",
+        pickup_details: { recipient: { display_name: payload.customerName || "Tui Nail Spa guest" }, schedule_type: "ASAP" },
+      }],
+    },
+  });
+  const order = result.order;
+  if (!order || typeof order.id !== "string") throw new SquareOrderError("Square did not return a valid merged order.");
+  try {
+    assertSquareOrderMatchesBill(order, bill, false);
+  } catch (error) {
+    await cancelOpenSquareOrder(order.id).catch((cleanupError) => console.error("[square-merge] Could not cancel an order with mismatched totals:", cleanupError instanceof Error ? cleanupError.message : cleanupError));
+    throw error;
+  }
+  return order.id;
+}
+
+async function replaceMergedSquareOrder(primaryBookingId: string, appointmentIds: string[], oldOrderId: string | null, payload: MergeBillPayload, operationId: string) {
+  const existingOrders = await searchAppointmentOrders(appointmentIds);
+  const orderIds = new Set(existingOrders.map((order) => order.id));
+  if (oldOrderId) orderIds.add(oldOrderId);
+  const candidates = await Promise.all([...orderIds].map(fetchSquareOrder));
+  const completedPayments = await completedPaymentOrderIds(candidates.map((order) => order.id));
+  if (candidates.some((order) => (order.total_paid_money?.amount ?? 0) > 0 || (order.tenders?.length ?? 0) > 0 || completedPayments.has(order.id) || (order.state !== "OPEN" && order.state !== "CANCELED"))) {
+    throw new SquareOrderError("An appointment already has a Square payment. It cannot be merged without risking a duplicate charge.", 409);
+  }
+  const newOrderId = await createOpenMergedOrder(primaryBookingId, appointmentIds.filter((id) => id !== primaryBookingId), payload, operationId);
+  try {
+    for (const order of candidates) if (order.state === "OPEN") await cancelOpenSquareOrder(order.id);
+    return newOrderId;
+  } catch (error) {
+    await cancelOpenSquareOrder(newOrderId).catch((cleanupError) => console.error("[square-merge] Could not cancel replacement order after cleanup failed:", cleanupError instanceof Error ? cleanupError.message : cleanupError));
+    throw error;
+  }
+}
 
 function responseError(error: string, status: number) {
   return NextResponse.json({ error }, { status, headers: NO_STORE });
@@ -24,7 +189,7 @@ function parseBookingId(value: unknown) {
 }
 
 async function getMergeRows(): Promise<MergeRow[]> {
-  const rows = await reportsDb.select({ primaryBookingId: appointmentBillMerges.primaryBookingId, secondaryBookingId: appointmentBillMerges.secondaryBookingId, primaryGuestCount: appointmentBillMerges.primaryGuestCount, secondaryGuestCount: appointmentBillMerges.secondaryGuestCount })
+  const rows = await reportsDb.select({ primaryBookingId: appointmentBillMerges.primaryBookingId, secondaryBookingId: appointmentBillMerges.secondaryBookingId, primaryGuestCount: appointmentBillMerges.primaryGuestCount, secondaryGuestCount: appointmentBillMerges.secondaryGuestCount, combinedSquareOrderId: appointmentBillMerges.combinedSquareOrderId })
     .from(appointmentBillMerges)
     .where(eq(appointmentBillMerges.userId, REPORT_USER_ID))
     .orderBy(asc(appointmentBillMerges.createdAt), asc(appointmentBillMerges.secondaryBookingId));
@@ -69,29 +234,31 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   if (!await isVerifiedOwner(request)) return responseError("Owner access required.", 403);
-  if (!process.env.SQUARE_ACCESS_TOKEN) return responseError("Square is not configured.", 503);
+  if (!process.env.SQUARE_ACCESS_TOKEN || !process.env.SQUARE_LOCATION_ID) return responseError("Square is not configured.", 503);
   let body: unknown;
   try { body = await request.json(); } catch { return responseError("Invalid merge request.", 400); }
   if (!body || typeof body !== "object") return responseError("Invalid merge request.", 400);
   const input = body as Record<string, unknown>;
+  const operationId = typeof input.mergeRequestId === "string" && input.mergeRequestId.length <= 100 ? input.mergeRequestId : randomUUID();
   const primaryBookingId = parseBookingId(input.primaryBookingId);
   const secondaryBookingIds = Array.isArray(input.secondaryBookingIds) ? input.secondaryBookingIds.map(parseBookingId) : [];
   if (!primaryBookingId || secondaryBookingIds.length < 1 || secondaryBookingIds.length > MAX_BILL_GUESTS - 1 || secondaryBookingIds.some((id) => !id) || new Set(secondaryBookingIds).size !== secondaryBookingIds.length || secondaryBookingIds.includes(primaryBookingId)) {
     return responseError("Choose one or more distinct appointments to add to this bill.", 400);
   }
 
+  let createdOrderId: string | null = null;
   try {
     const existing = await getMergeRows();
     if (existing.some((row) => row.secondaryBookingId === primaryBookingId)) return responseError("This appointment is already merged into another bill.", 409);
     if (secondaryBookingIds.some((id) => existing.some((row) => row.primaryBookingId === id || row.secondaryBookingId === id))) {
       return responseError("An appointment can only belong to one merged bill. Unmerge it first.", 409);
     }
-    const involvedIds = [primaryBookingId, ...secondaryBookingIds];
-    if (await hasCheckout(involvedIds)) return responseError("Paid appointments cannot be merged.", 409);
-
     const currentChildren = existing.filter((row) => row.primaryBookingId === primaryBookingId).map((row) => row.secondaryBookingId);
     if (currentChildren.some((id) => secondaryBookingIds.includes(id))) return responseError("One or more appointments are already part of this bill.", 409);
-    const allAppointments = await Promise.all([...new Set([primaryBookingId, ...currentChildren, ...secondaryBookingIds])].map(fetchSquareBooking));
+    const appointmentIds = [...new Set([primaryBookingId, ...currentChildren, ...secondaryBookingIds])];
+    if (await hasCheckout(appointmentIds)) return responseError("Paid appointments cannot be merged.", 409);
+
+    const allAppointments = await Promise.all(appointmentIds.map(fetchSquareBooking));
     const dates = new Set(allAppointments.map((item) => item.businessDate));
     if (dates.size !== 1) return responseError("Appointments can only be merged when they are on the same business day.", 400);
     if (allAppointments.some(({ booking }) => INACTIVE_STATUSES.has(booking.status ?? "") || booking.seller_note?.includes("[TUI_STATUS:CHECKED_OUT]"))) {
@@ -99,23 +266,40 @@ export async function POST(request: Request) {
     }
     const guestCount = allAppointments.reduce((sum, item) => sum + item.guestCount, 0);
     if (guestCount > MAX_BILL_GUESTS) return responseError(`A bill can contain at most ${MAX_BILL_GUESTS} guests.`, 400);
+    const payload = parseMergeBillPayload(input, guestCount);
+    if ("error" in payload) return responseError(payload.error, 400);
 
     const primaryGuestCount = allAppointments.find((item) => item.booking.id === primaryBookingId)?.guestCount ?? 1;
     const guestCountById = new Map(allAppointments.map((item) => [item.booking.id, item.guestCount]));
-    await reportsDb.transaction(async (tx) => {
-      await tx.insert(appointmentBillMerges).values(secondaryBookingIds.map((secondaryBookingId) => ({
-        id: randomUUID(),
-        userId: REPORT_USER_ID,
-        primaryBookingId,
-        secondaryBookingId,
-        primaryGuestCount,
-        secondaryGuestCount: guestCountById.get(secondaryBookingId) ?? 1,
-      })));
-    });
+    const priorOrderId = existing.find((row) => row.primaryBookingId === primaryBookingId)?.combinedSquareOrderId ?? null;
+    createdOrderId = await replaceMergedSquareOrder(primaryBookingId, appointmentIds, priorOrderId, payload.value, operationId);
+    try {
+      await reportsDb.transaction(async (tx) => {
+        if (currentChildren.length > 0) {
+          await tx.update(appointmentBillMerges).set({ combinedSquareOrderId: createdOrderId }).where(and(
+            eq(appointmentBillMerges.userId, REPORT_USER_ID),
+            eq(appointmentBillMerges.primaryBookingId, primaryBookingId),
+          ));
+        }
+        await tx.insert(appointmentBillMerges).values(secondaryBookingIds.map((secondaryBookingId) => ({
+          id: randomUUID(),
+          userId: REPORT_USER_ID,
+          primaryBookingId,
+          secondaryBookingId,
+          primaryGuestCount,
+          secondaryGuestCount: guestCountById.get(secondaryBookingId) ?? 1,
+          combinedSquareOrderId: createdOrderId,
+        })));
+      });
+    } catch (error) {
+      await cancelOpenSquareOrder(createdOrderId).catch((cleanupError) => console.error("[square-merge] Could not cancel unpersisted order:", cleanupError instanceof Error ? cleanupError.message : cleanupError));
+      throw error;
+    }
     return NextResponse.json({ merges: await getMergeRows() }, { headers: NO_STORE });
   } catch (error) {
     if (error instanceof Error && /unique|duplicate/i.test(error.message)) return responseError("One or more appointments were just merged into another bill. Refresh and try again.", 409);
-    return responseError(error instanceof Error ? error.message : "Could not merge these appointments.", 502);
+    const status = error instanceof SquareOrderError ? error.status : 502;
+    return responseError(error instanceof Error ? error.message : "Could not merge these appointments.", status);
   }
 }
 
@@ -125,21 +309,55 @@ export async function DELETE(request: Request) {
   try { body = await request.json(); } catch { return responseError("Invalid unmerge request.", 400); }
   if (!body || typeof body !== "object") return responseError("Invalid unmerge request.", 400);
   const input = body as Record<string, unknown>;
+  const operationId = typeof input.mergeRequestId === "string" && input.mergeRequestId.length <= 100 ? input.mergeRequestId : randomUUID();
   const primaryBookingId = parseBookingId(input.primaryBookingId);
   const secondaryBookingId = parseBookingId(input.secondaryBookingId);
   if (!primaryBookingId || !secondaryBookingId || primaryBookingId === secondaryBookingId) return responseError("Choose a valid appointment to unmerge.", 400);
+  let replacementOrderId: string | null = null;
   try {
     const relation = and(
       eq(appointmentBillMerges.userId, REPORT_USER_ID),
       eq(appointmentBillMerges.primaryBookingId, primaryBookingId),
       eq(appointmentBillMerges.secondaryBookingId, secondaryBookingId),
     );
-    const [existing] = await reportsDb.select({ id: appointmentBillMerges.id }).from(appointmentBillMerges).where(relation).limit(1);
-    if (!existing) return responseError("This appointment is not part of that bill.", 404);
+    const groupRows = await reportsDb.select().from(appointmentBillMerges).where(and(
+      eq(appointmentBillMerges.userId, REPORT_USER_ID),
+      eq(appointmentBillMerges.primaryBookingId, primaryBookingId),
+    )).orderBy(asc(appointmentBillMerges.createdAt), asc(appointmentBillMerges.secondaryBookingId));
+    const currentRow = groupRows.find((row) => row.secondaryBookingId === secondaryBookingId);
+    if (!currentRow) return responseError("This appointment is not part of that bill.", 404);
     if (await hasCheckout([primaryBookingId, secondaryBookingId])) return responseError("A paid bill cannot be unmerged.", 409);
-    await reportsDb.delete(appointmentBillMerges).where(relation);
+
+    const remainingRows = groupRows.filter((row) => row.secondaryBookingId !== secondaryBookingId);
+    const oldOrderId = groupRows.find((row) => row.combinedSquareOrderId)?.combinedSquareOrderId ?? null;
+    const remainingGuestCount = remainingRows.length > 0
+      ? Math.max(1, remainingRows[0].primaryGuestCount) + remainingRows.reduce((sum, row) => sum + Math.max(1, row.secondaryGuestCount), 0)
+      : 0;
+    if (remainingRows.length > 0) {
+      if (!process.env.SQUARE_LOCATION_ID) return responseError("Square is not configured.", 503);
+      const payload = parseMergeBillPayload(input, remainingGuestCount);
+      if ("error" in payload) return responseError(payload.error, 400);
+      replacementOrderId = await createOpenMergedOrder(primaryBookingId, remainingRows.map((row) => row.secondaryBookingId), payload.value, operationId);
+    }
+
+    try {
+      if (oldOrderId) await cancelOpenSquareOrder(oldOrderId);
+      await reportsDb.transaction(async (tx) => {
+        await tx.delete(appointmentBillMerges).where(relation);
+        if (remainingRows.length > 0) {
+          await tx.update(appointmentBillMerges).set({ combinedSquareOrderId: replacementOrderId }).where(and(
+            eq(appointmentBillMerges.userId, REPORT_USER_ID),
+            eq(appointmentBillMerges.primaryBookingId, primaryBookingId),
+          ));
+        }
+      });
+    } catch (error) {
+      if (replacementOrderId) await cancelOpenSquareOrder(replacementOrderId).catch((cleanupError) => console.error("[square-merge] Could not cancel replacement order after unmerge failure:", cleanupError instanceof Error ? cleanupError.message : cleanupError));
+      throw error;
+    }
     return NextResponse.json({ merges: await getMergeRows() }, { headers: NO_STORE });
-  } catch {
-    return responseError("Could not unmerge this appointment.", 503);
+  } catch (error) {
+    const status = error instanceof SquareOrderError ? error.status : 503;
+    return responseError(error instanceof Error ? error.message : "Could not unmerge this appointment.", status);
   }
 }
