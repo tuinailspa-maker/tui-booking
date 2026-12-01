@@ -6,7 +6,7 @@ import { SQUARE_API_VERSION } from "@/data/squareConfig";
 import type { SquarePaymentSummary } from "@/data/squarePayment";
 import { getStaffRoster } from "@/data/squareStaff";
 import { getServiceVariationLinks } from "@/data/squareVariations";
-import { allServices, serviceById, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
+import { allServices, serviceById, serviceDisplayName, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
 import { normalizeReportServices, type ReportModifier, type ReportServiceLine } from "@/data/reportServices";
 import { BUSINESS_TIME_ZONE } from "@/data/staffSchedule";
 
@@ -155,6 +155,9 @@ const normalizeName = (value: string) => value.normalize("NFD").replace(/[\u0300
 /** Matches a Square catalog label (item + variation name) to the serviceTree service with the longest name inside it, preferring an exact price. */
 function matchServiceByName(labels: string[], priceCents?: number): VariationRef | null {
   const haystacks = labels.map(normalizeName).filter(Boolean).map((label) => ` ${label} `);
+  if (haystacks.some((label) => ["extra strong calcium gel", "gel calcium extra fort", "treatment extra strong calcium gel", "traitement gel calcium extra fort"].includes(label.trim()))) {
+    return { serviceId: "treatment-extra-calcium-strong-gel" };
+  }
   let best: { ref: VariationRef; score: number } | null = null;
   for (const service of allServices) {
     const keys: (ServiceAddOnKey | undefined)[] = service.addOn ? [undefined, service.addOn.key] : [undefined];
@@ -490,11 +493,12 @@ function orderReportServices(order: SquareOrder, index: VariationIndex, guestInd
     });
 
     if (ref?.addOnKey && service?.addOn) {
-      const parent = services.find((line) => line.name === serviceDisplayNameWithAddOn(service, "en"));
+      const baseName = serviceDisplayName(service, "en");
+      const parent = services.find((line) => line.name === baseName);
       const addOn = { name: service.addOn.nameEn, amount, durationMinutes: service.addOn.durationMinutes };
       if (parent) parent.modifiers = [...(parent.modifiers ?? []), addOn, ...modifiers];
       else {
-        const provisionalParent: ReportServiceLine = { name: serviceDisplayNameWithAddOn(service, "en"), amount: service.priceCad, durationMinutes: service.durationMinutes, modifiers: [addOn, ...modifiers] };
+        const provisionalParent: ReportServiceLine = { name: baseName, amount: service.priceCad, durationMinutes: service.durationMinutes, modifiers: [addOn, ...modifiers] };
         services.push(provisionalParent);
         provisionalParents.add(provisionalParent);
       }
@@ -502,7 +506,7 @@ function orderReportServices(order: SquareOrder, index: VariationIndex, guestInd
     }
 
     if (service) {
-      const provisionalParent = services.find((line) => provisionalParents.has(line) && line.name === serviceDisplayNameWithAddOn(service, "en"));
+      const provisionalParent = services.find((line) => provisionalParents.has(line) && line.name === serviceDisplayName(service, "en"));
       if (provisionalParent) {
         provisionalParent.amount = amount;
         provisionalParent.durationMinutes = service.durationMinutes;

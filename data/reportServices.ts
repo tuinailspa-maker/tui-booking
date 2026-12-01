@@ -7,6 +7,10 @@ const normalizeName = (value: string) => value.normalize("NFD").replace(/[\u0300
 
 function matchServiceLabel(label: string) {
   const normalizedLabel = normalizeName(label);
+  if (["extra strong calcium gel", "gel calcium extra fort", "treatment extra strong calcium gel", "traitement gel calcium extra fort"].includes(normalizedLabel)) {
+    const service = allServices.find((candidate) => candidate.id === "treatment-extra-calcium-strong-gel");
+    if (service) return { service, addOnKey: undefined as ServiceAddOnKey | undefined };
+  }
   for (const service of allServices) {
     if ([serviceDisplayName(service, "en"), serviceDisplayName(service, "fr"), service.nameEn, service.nameFr].some((name) => normalizeName(name) === normalizedLabel)) {
       return { service, addOnKey: undefined as ServiceAddOnKey | undefined };
