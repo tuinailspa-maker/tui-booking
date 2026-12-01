@@ -3,6 +3,8 @@ import { NextResponse } from "next/server";
 import { and, asc, eq, gte, lte } from "drizzle-orm";
 import { isVerifiedOwner, verifyAdminSession } from "@/data/teamAccess";
 import { REPORT_USER_ID, reportsDb, serviceRevenueReports } from "@/data/reports-db";
+import { ADMIN_LOCATION_ID } from "@/data/squareCheckoutSync";
+import { getStaffRoster } from "@/data/squareStaff";
 
 function isDate(value: unknown): value is string {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
@@ -14,6 +16,36 @@ function getMontrealDate(date: Date) {
   return `${values.year}-${values.month}-${values.day}`;
 }
 
+type ReportModifier = { name: string; amount: number };
+type ReportService = { name: string; amount: number; modifiers?: ReportModifier[] };
+
+function parseReportServices(value: unknown): ReportService[] | null {
+  if (!Array.isArray(value) || value.length > 50) return null;
+  const services: ReportService[] = [];
+  for (const rawService of value) {
+    if (!rawService || typeof rawService !== "object") return null;
+    const service = rawService as Record<string, unknown>;
+    const name = typeof service.name === "string" ? service.name.trim().slice(0, 180) : "";
+    const amount = service.amount;
+    if (!name || typeof amount !== "number" || !Number.isFinite(amount) || amount < 0 || amount > 100_000) return null;
+    let modifiers: ReportModifier[] | undefined;
+    if (service.modifiers !== undefined) {
+      if (!Array.isArray(service.modifiers) || service.modifiers.length > 20) return null;
+      modifiers = [];
+      for (const rawModifier of service.modifiers) {
+        if (!rawModifier || typeof rawModifier !== "object") return null;
+        const modifier = rawModifier as Record<string, unknown>;
+        const modifierName = typeof modifier.name === "string" ? modifier.name.trim().slice(0, 180) : "";
+        const modifierAmount = modifier.amount;
+        if (!modifierName || typeof modifierAmount !== "number" || !Number.isFinite(modifierAmount) || modifierAmount < 0 || modifierAmount > 100_000) return null;
+        modifiers.push({ name: modifierName, amount: Math.round(modifierAmount * 100) / 100 });
+      }
+    }
+    services.push({ name, amount: Math.round(amount * 100) / 100, ...(modifiers ? { modifiers } : {}) });
+  }
+  return services;
+}
+
 export async function GET(request: Request) {
   const session = await verifyAdminSession(request);
   if (!session) return NextResponse.json({ error: "Admin authentication required." }, { status: 401, headers: { "Cache-Control": "no-store" } });
@@ -22,13 +54,20 @@ export async function GET(request: Request) {
   const to = url.searchParams.get("to");
   if (!isDate(from) || !isDate(to) || from > to) return NextResponse.json({ error: "Provide a valid date range." }, { status: 400 });
   try {
-    const records = await reportsDb.select().from(serviceRevenueReports).where(and(
-      eq(serviceRevenueReports.userId, REPORT_USER_ID),
-      gte(serviceRevenueReports.businessDate, from),
-      lte(serviceRevenueReports.businessDate, to),
-      session.role === "staff" ? eq(serviceRevenueReports.technician, session.name) : undefined,
-    )).orderBy(asc(serviceRevenueReports.transactedAt), asc(serviceRevenueReports.guestIndex));
-    return NextResponse.json({ records, role: session.role, viewer: session.name, webhookConfigured: Boolean(process.env.GOOGLE_SHEETS_REPORTS_WEBHOOK_URL) }, { headers: { "Cache-Control": "no-store" } });
+    const [records, roster] = await Promise.all([
+      reportsDb.select().from(serviceRevenueReports).where(and(
+        eq(serviceRevenueReports.userId, REPORT_USER_ID),
+        gte(serviceRevenueReports.businessDate, from),
+        lte(serviceRevenueReports.businessDate, to),
+        session.role === "staff" ? eq(serviceRevenueReports.technician, session.name) : undefined,
+      )).orderBy(asc(serviceRevenueReports.transactedAt), asc(serviceRevenueReports.guestIndex)),
+      getStaffRoster(ADMIN_LOCATION_ID),
+    ]);
+    const technicians = Array.from(new Set([
+      ...roster.map((member) => member.name),
+      ...records.map((record) => record.technician),
+    ])).filter((name) => name && name !== "Unassigned" && !/^Option\s+\d+$/i.test(name)).sort((left, right) => left.localeCompare(right));
+    return NextResponse.json({ records, technicians, role: session.role, viewer: session.name, webhookConfigured: Boolean(process.env.GOOGLE_SHEETS_REPORTS_WEBHOOK_URL) }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return NextResponse.json({ error: "Reports storage is temporarily unavailable." }, { status: 503 });
   }
@@ -52,8 +91,8 @@ export async function POST(request: Request) {
   const technician = typeof entry.technician === "string" ? entry.technician.trim().slice(0, 100) : "";
   const serviceSubtotal = entry.serviceSubtotal;
   const tipAmount = entry.tipAmount;
-  const services = entry.services;
-  if (!Number.isInteger(guestIndex) || (guestIndex as number) < 0 || !guestName || !technician || typeof serviceSubtotal !== "number" || !Number.isFinite(serviceSubtotal) || serviceSubtotal < 0 || typeof tipAmount !== "number" || !Number.isFinite(tipAmount) || tipAmount < 0 || tipAmount > 10000 || !Array.isArray(services) || services.length > 50 || services.some((service) => !service || typeof service.name !== "string" || typeof service.amount !== "number" || !Number.isFinite(service.amount) || service.amount < 0)) {
+  const services = parseReportServices(entry.services);
+  if (!Number.isInteger(guestIndex) || (guestIndex as number) < 0 || !guestName || !technician || typeof serviceSubtotal !== "number" || !Number.isFinite(serviceSubtotal) || serviceSubtotal < 0 || typeof tipAmount !== "number" || !Number.isFinite(tipAmount) || tipAmount < 0 || tipAmount > 10000 || services === null) {
     return NextResponse.json({ error: "Invalid guest transaction values." }, { status: 400 });
   }
   const discountAmount = entry.discountAmount ?? 0;
@@ -72,7 +111,7 @@ export async function POST(request: Request) {
     businessDate: getMontrealDate(transactionDate),
     guestName,
     technician,
-    services: services as Array<{ name: string; amount: number }>,
+    services,
     serviceSubtotal: serviceSubtotal.toFixed(2),
     tipAmount: tipAmount.toFixed(2),
     paymentMethod,

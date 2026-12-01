@@ -11,7 +11,7 @@ export type ReportRecord = {
   paymentMethod?: string;
   guestName: string;
   technician: string;
-  services: Array<{ name: string; amount: number }>;
+  services: Array<{ name: string; amount: number; modifiers?: Array<{ name: string; amount: number }> }>;
   serviceSubtotal: string;
   tipAmount: string;
   squareTipAmount: string | null;
@@ -22,8 +22,8 @@ export type ReportRecord = {
 
 export type ReportPayload = { records: ReportRecord[]; role: "owner" | "staff"; viewer: string };
 
-export type ReportRow = { id: string; client: string; time: string; service: string; price: number; discount: number; tax: number; tips: number; total: number };
-type Totals = { count: number; price: number; discount: number; tax: number; tips: number; total: number };
+export type ReportRow = { id: string; client: string; time: string; service: string; price: number; discount: number; tps: number; tvq: number; tax: number; tips: number; total: number };
+type Totals = { count: number; price: number; discount: number; tps: number; tvq: number; tax: number; tips: number; total: number };
 type TechnicianSection = { technician: string; rows: ReportRow[]; totals: Totals };
 
 export const SPA = {
@@ -54,16 +54,24 @@ export function torontoTime(iso: string) {
 export function toRow(record: ReportRecord): ReportRow {
   const subtotal = Number(record.serviceSubtotal) || 0;
   const discount = Number(record.discountAmount ?? 0) || 0;
-  const tax = cents(cents(subtotal * 0.05) + cents(subtotal * 0.09975));
   const tips = Number(record.squareTipAmount ?? record.tipAmount) || 0;
+  const tps = cents(subtotal * 0.05);
+  const tvq = cents(subtotal * 0.09975);
+  const tax = cents(tps + tvq);
   const price = cents(subtotal + discount);
+  const service = record.services.map((item) => [
+    `${item.name} — ${money(item.amount)}`,
+    ...(item.modifiers ?? []).map((modifier) => `  ${modifier.name} — ${money(modifier.amount)}`),
+  ].join("\n")).join("\n") || "Service";
   return {
     id: record.id,
     client: record.guestName,
     time: torontoTime(record.appointmentAt ?? record.transactedAt),
-    service: record.services.map((service) => service.name).join(", ") || "Service",
+    service,
     price,
     discount,
+    tps,
+    tvq,
     tax,
     tips,
     total: cents(price - discount + tax + tips),
@@ -75,10 +83,12 @@ function sumRows(rows: ReportRow[]): Totals {
     count: totals.count + 1,
     price: cents(totals.price + row.price),
     discount: cents(totals.discount + row.discount),
+    tps: cents(totals.tps + row.tps),
+    tvq: cents(totals.tvq + row.tvq),
     tax: cents(totals.tax + row.tax),
     tips: cents(totals.tips + row.tips),
     total: cents(totals.total + row.total),
-  }), { count: 0, price: 0, discount: 0, tax: 0, tips: 0, total: 0 });
+  }), { count: 0, price: 0, discount: 0, tps: 0, tvq: 0, tax: 0, tips: 0, total: 0 });
 }
 
 export function escapeHtml(value: string) {
@@ -122,11 +132,11 @@ function thermalHtml(dateLabel: string, sections: TechnicianSection[], grand: To
     <div class="sec"><div class="tech">${escapeHtml(section.technician)}</div>
     ${section.rows.map((row) => `<div class="item"><div class="ln b"><span>${escapeHtml(row.time)} ${escapeHtml(row.client)}</span><span>${money(row.total)}</span></div>
       <div class="svc">${escapeHtml(row.service)}</div>
-      <div class="sm">Px ${money(row.price)} · Disc ${discountMoney(row.discount)} · Tax ${money(row.tax)} · Tip ${money(row.tips)}</div></div>`).join("")}
+      <div class="sm">Subtotal ${money(cents(row.price - row.discount))} · Disc ${discountMoney(row.discount)}<br>TPS (5%) ${money(row.tps)} · TVQ (9.975%) ${money(row.tvq)} · Tip ${money(row.tips)}</div></div>`).join("")}
     <div class="rule"></div>
-    ${line("Clients", String(section.totals.count))}${line("Service price", money(section.totals.price))}${line("Discount", discountMoney(section.totals.discount))}${line("Tax (GST+QST)", money(section.totals.tax))}${line("Tips", money(section.totals.tips))}
+    ${line("Clients", String(section.totals.count))}${line("Service price", money(section.totals.price))}${line("Discount", discountMoney(section.totals.discount))}${line("TPS (5%)", money(section.totals.tps))}${line("TVQ (9.975%)", money(section.totals.tvq))}${line("Tips", money(section.totals.tips))}
     <div class="ln b big"><span>TECH TOTAL</span><span>${money(section.totals.total)}</span></div></div>`).join("");
-  const grandBlock = grand ? `<div class="rule dbl"></div><div class="tech">ALL STAFF</div>${line("Clients", String(grand.count))}${line("Service price", money(grand.price))}${line("Discount", discountMoney(grand.discount))}${line("Tax (GST+QST)", money(grand.tax))}${line("Tips", money(grand.tips))}<div class="ln b big"><span>GRAND TOTAL</span><span>${money(grand.total)}</span></div>` : "";
+  const grandBlock = grand ? `<div class="rule dbl"></div><div class="tech">ALL STAFF</div>${line("Clients", String(grand.count))}${line("Service price", money(grand.price))}${line("Discount", discountMoney(grand.discount))}${line("TPS (5%)", money(grand.tps))}${line("TVQ (9.975%)", money(grand.tvq))}${line("Tips", money(grand.tips))}<div class="ln b big"><span>GRAND TOTAL</span><span>${money(grand.total)}</span></div>` : "";
   return `<!doctype html><html><head><meta charset="utf-8"><title>End of Day ${escapeHtml(dateLabel)}</title><style>
     @page { size: 58mm auto; margin: 0; }
     * { box-sizing: border-box; word-break: normal; overflow-wrap: break-word; color: #000000 !important; border-color: #000000 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -140,7 +150,7 @@ function thermalHtml(dateLabel: string, sections: TechnicianSection[], grand: To
     .ln span:first-child { flex: 1 1 auto; min-width: 0; word-break: normal; overflow-wrap: normal; }
     .ln span:last-child { flex: 0 0 auto; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
     .b { font-weight: 800; } .big { font-size: 20px; font-weight: 800; margin-top: 3px; }
-    .item { margin-bottom: 6px; } .svc { font-size: 16px; font-weight: 800; line-height: 1.3; } .sm { font-size: 15px; font-weight: 700; line-height: 1.3; } .ft { text-align: center; font-size: 15px; font-weight: 700; margin-top: 8px; }
+    .item { margin-bottom: 6px; } .svc { white-space: pre-line; font-size: 16px; font-weight: 800; line-height: 1.3; } .sm { font-size: 15px; font-weight: 700; line-height: 1.3; } .ft { text-align: center; font-size: 15px; font-weight: 700; margin-top: 8px; }
   </style></head><body>
     <div class="hd"><h1>${SPA.name}</h1><p>${escapeHtml(SPA.address)}</p><p>Tel: ${SPA.phone}</p><p>GST: ${SPA.gst}</p><p>QST: ${SPA.qst}</p></div>
     <div class="rule"></div><div class="title">END OF DAY · TỔNG KẾT NGÀY</div><div class="ln"><span>Date</span><span>${escapeHtml(dateLabel)}</span></div>

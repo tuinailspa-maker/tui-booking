@@ -13,7 +13,7 @@ type ReportRecord = {
   businessDate: string;
   guestName: string;
   technician: string;
-  services: Array<{ name: string; amount: number }>;
+  services: Array<{ name: string; amount: number; modifiers?: Array<{ name: string; amount: number }> }>;
   serviceSubtotal: string;
   tipAmount: string;
   paymentMethod: "Card" | "Cash";
@@ -21,9 +21,9 @@ type ReportRecord = {
   squareTipAmount: string | null;
 };
 
-type ReportsPayload = { records: ReportRecord[]; webhookConfigured: boolean };
+type ReportsPayload = { records: ReportRecord[]; technicians?: string[]; webhookConfigured: boolean };
 type Period = "today" | "week" | "biweekly" | "custom";
-const TECHNICIANS = ["Jenny", "Melika", "Nana"];
+const TECHNICIANS = ["Jenny", "Melika", "Nana", "Helene"];
 const OPTION_TECHNICIANS = ["Option 1", "Option 2"];
 const EMPTY_REPORTS: ReportRecord[] = [];
 const fetcher = async (url: string): Promise<ReportsPayload> => {
@@ -52,11 +52,29 @@ function dateRange(period: Period, today: string, customFrom: string, customTo: 
 function money(value: number) {
   return new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD" }).format(value);
 }
+function serviceTax(subtotal: number, rate: number) {
+  return Math.round(Math.round(subtotal * 100) * rate) / 100;
+}
+function describeServices(services: ReportRecord["services"]) {
+  return services.map((service) => [
+    `${service.name} ${money(Number(service.amount) || 0)}`,
+    ...(service.modifiers ?? []).map((modifier) => `  - ${modifier.name} ${money(Number(modifier.amount) || 0)}`),
+  ].join("\n")).join("\n");
+}
 function printOptionSlip(records: ReportRecord[], technician: string) {
   const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] as string);
   const sales = records.reduce((sum, record) => sum + Number(record.serviceSubtotal), 0);
+  const tps = records.reduce((sum, record) => sum + serviceTax(Number(record.serviceSubtotal), 0.05), 0);
+  const tvq = records.reduce((sum, record) => sum + serviceTax(Number(record.serviceSubtotal), 0.09975), 0);
   const tips = records.reduce((sum, record) => sum + Number(record.tipAmount), 0);
-  const lines = records.map((record) => `<article><small>${escapeHtml(new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "short", timeZone: "America/Toronto" }).format(new Date(record.transactedAt)))}</small><strong>${escapeHtml(record.guestName)}</strong><small>${escapeHtml(record.services.map((service) => service.name).join(", ") || "Service")}</small><div><span>Service sales</span><b>${money(Number(record.serviceSubtotal))}</b></div><div><span>Tip · ${escapeHtml(record.paymentMethod)}</span><b>${money(Number(record.tipAmount))}</b></div></article>`).join("");
+  const lines = records.map((record) => {
+    const itemLines = record.services.flatMap((service) => [
+      `<div class="service-line"><span>${escapeHtml(service.name)}</span><b>${money(Number(service.amount) || 0)}</b></div>`,
+      ...(service.modifiers ?? []).map((modifier) => `<div class="service-modifier"><span>↳ ${escapeHtml(modifier.name)}</span><b>${money(Number(modifier.amount) || 0)}</b></div>`),
+    ]).join("");
+    const subtotal = Number(record.serviceSubtotal);
+    return `<article><small>${escapeHtml(new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "short", timeZone: "America/Toronto" }).format(new Date(record.transactedAt)))}</small><strong>${escapeHtml(record.guestName)}</strong><div class="items">${itemLines || `<div class="service-line"><span>Service</span><b>${money(subtotal)}</b></div>`}</div><div><span>Subtotal</span><b>${money(subtotal)}</b></div><div><span>TPS (5%)</span><b>${money(serviceTax(subtotal, 0.05))}</b></div><div><span>TVQ (9.975%)</span><b>${money(serviceTax(subtotal, 0.09975))}</b></div><div><span>Tip · ${escapeHtml(record.paymentMethod)}</span><b>${money(Number(record.tipAmount))}</b></div></article>`;
+  }).join("");
   const frame = document.createElement("iframe");
   frame.setAttribute("aria-hidden", "true");
   frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
@@ -65,7 +83,7 @@ function printOptionSlip(records: ReportRecord[], technician: string) {
   const win = frame.contentWindow;
   if (!doc || !win) { frame.remove(); return; }
   doc.open();
-  doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(technician)} report</title><style>@page{size:58mm auto;margin:0}*{box-sizing:border-box}html,body{width:58mm;margin:0;color:#000;background:#fff;font:12px/1.35 Arial,sans-serif}main{padding:4mm}header{border-bottom:1px dashed #000;padding-bottom:3mm;margin-bottom:3mm}h1{font-size:16px;margin:0 0 2mm}p{margin:0;font-size:11px}article{padding:2mm 0;border-bottom:1px dotted #555;break-inside:avoid}article>small,article>strong{display:block;overflow-wrap:anywhere}article>small{font-size:10px}article>strong{margin:1mm 0}article div,.total{display:flex;justify-content:space-between;gap:2mm;margin-top:1mm}.totals{margin-top:3mm;padding-top:2mm;border-top:1px solid #000}.total.grand{margin-top:2mm;padding-top:2mm;border-top:2px solid #000;font-size:13px;font-weight:bold}.empty{padding:4mm 0}</style></head><body><main><header><h1>${escapeHtml(technician)}</h1><p>Service report · ${escapeHtml(montrealToday())}</p></header>${lines || '<p class="empty">No matching transactions.</p>'}<section class="totals"><div class="total"><span>Transactions</span><b>${records.length}</b></div><div class="total"><span>Service sales</span><b>${money(sales)}</b></div><div class="total"><span>Tips</span><b>${money(tips)}</b></div><div class="total grand"><span>Sales + tips</span><b>${money(sales + tips)}</b></div></section></main></body></html>`);
+  doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(technician)} report</title><style>@page{size:58mm auto;margin:0}*{box-sizing:border-box}html,body{width:58mm;margin:0;color:#000;background:#fff;font:12px/1.35 Arial,sans-serif}main{padding:4mm}header{border-bottom:1px dashed #000;padding-bottom:3mm;margin-bottom:3mm}h1{font-size:16px;margin:0 0 2mm}p{margin:0;font-size:11px}article{padding:2mm 0;border-bottom:1px dotted #555;break-inside:avoid}article>small,article>strong{display:block;overflow-wrap:anywhere}article>small{font-size:10px}article>strong{margin:1mm 0}article div,.total{display:flex;justify-content:space-between;gap:2mm;margin-top:1mm}.items{display:grid;gap:1mm;margin:2mm 0;padding:2mm 0;border-top:1px dotted #555;border-bottom:1px dotted #555}.service-line,.service-modifier{display:flex;justify-content:space-between;gap:2mm}.service-modifier{padding-left:3mm;font-size:10px}.totals{margin-top:3mm;padding-top:2mm;border-top:1px solid #000}.total.grand{margin-top:2mm;padding-top:2mm;border-top:2px solid #000;font-size:13px;font-weight:bold}.empty{padding:4mm 0}</style></head><body><main><header><h1>${escapeHtml(technician)}</h1><p>Service report · ${escapeHtml(montrealToday())}</p></header>${lines || '<p class="empty">No matching transactions.</p>'}<section class="totals"><div class="total"><span>Transactions</span><b>${records.length}</b></div><div class="total"><span>Subtotal</span><b>${money(sales)}</b></div><div class="total"><span>TPS (5%)</span><b>${money(tps)}</b></div><div class="total"><span>TVQ (9.975%)</span><b>${money(tvq)}</b></div><div class="total"><span>Tips</span><b>${money(tips)}</b></div><div class="total grand"><span>Subtotal + tax + tips</span><b>${money(sales + tps + tvq + tips)}</b></div></section></main></body></html>`);
   doc.close();
   const cleanup = () => setTimeout(() => frame.remove(), 500);
   win.addEventListener("afterprint", cleanup, { once: true });
@@ -79,7 +97,7 @@ function exportCsv(records: ReportRecord[]) {
     record.bookingId,
     record.guestName,
     record.technician,
-    record.services.map((service) => service.name).join("; "),
+    describeServices(record.services),
     Number(record.serviceSubtotal).toFixed(2),
     Number(record.tipAmount).toFixed(2),
     record.paymentMethod,
@@ -110,10 +128,15 @@ export function ReportsDashboard() {
   const key = range.from && range.to && range.from <= range.to ? `/api/admin/reports?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}` : null;
   const reports = useSWR<ReportsPayload>(key, fetcher, { revalidateOnFocus: false });
   const records = reports.data?.records ?? EMPTY_REPORTS;
+  const technicianNames = useMemo(() => Array.from(new Set([
+    ...TECHNICIANS,
+    ...(reports.data?.technicians ?? []),
+    ...records.map((record) => record.technician),
+  ])).filter((name) => name && name !== "Unassigned" && !OPTION_TECHNICIANS.includes(name)).sort((left, right) => left.localeCompare(right)), [records, reports.data?.technicians]);
   const presentOptionTechnicians = OPTION_TECHNICIANS.filter((name) => records.some((record) => record.technician === name));
-  const unassigned = records.filter((record) => !TECHNICIANS.includes(record.technician) && !OPTION_TECHNICIANS.includes(record.technician));
-  const technicianRows = [...TECHNICIANS.map((name) => ({ name, records: records.filter((record) => record.technician === name) })), ...presentOptionTechnicians.map((name) => ({ name, records: records.filter((record) => record.technician === name) })), { name: "Unassigned", records: unassigned }, { name: "Total", records }];
-  const visibleRecords = useMemo(() => records.filter((record) => !technicianFilter || (technicianFilter === "Unassigned" ? !TECHNICIANS.includes(record.technician) && !OPTION_TECHNICIANS.includes(record.technician) : technicianFilter === "Total" || record.technician === technicianFilter)), [records, technicianFilter]);
+  const unassigned = records.filter((record) => record.technician === "Unassigned");
+  const technicianRows = [...technicianNames.map((name) => ({ name, records: records.filter((record) => record.technician === name) })), ...presentOptionTechnicians.map((name) => ({ name, records: records.filter((record) => record.technician === name) })), { name: "Unassigned", records: unassigned }, { name: "Total", records }];
+  const visibleRecords = useMemo(() => records.filter((record) => !technicianFilter || (technicianFilter === "Unassigned" ? record.technician === "Unassigned" : technicianFilter === "Total" || record.technician === technicianFilter)), [records, technicianFilter]);
 
   async function syncPayments() {
     setPaymentSyncing(true);
@@ -181,10 +204,10 @@ export function ReportsDashboard() {
     </div>
     <div className="reports-table-heading"><div><h3>{technicianFilter ? `${technicianFilter} transactions` : "All transactions"}</h3><span>{visibleRecords.length} guest {visibleRecords.length === 1 ? "record" : "records"}</span></div><button type="button" className="reports-clear-filter" onClick={() => setTechnicianFilter(null)} disabled={!technicianFilter}>Clear technician filter</button></div>
     <div className="reports-table-wrap"><table className="reports-table"><thead><tr><th>Date / time</th><th>Guest</th><th>Technician</th><th>Services</th><th>Service sales</th><th>Tip</th><th>Payment</th><th>Square order</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>
-      {visibleRecords.map((record) => <tr key={record.id}><td>{new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "short", timeZone: "America/Toronto" }).format(new Date(record.transactedAt))}</td><td>{record.guestName}<small>{record.bookingId}</small></td><td>{record.technician}</td><td>{record.services.map((service) => service.name).join(", ") || "—"}</td><td>{money(Number(record.serviceSubtotal))}</td><td>{money(Number(record.tipAmount))}{record.squareTipAmount !== null && <small>Square synced</small>}</td><td><span className={`reports-payment is-${record.paymentMethod.toLowerCase()}`}>{record.paymentMethod}</span></td><td>{record.squareOrderId ?? "—"}</td><td><button type="button" className={styles.editPayment} onClick={() => setPaymentTarget({ bookingId: record.bookingId, title: record.guestName, startAt: record.transactedAt })} aria-label={`Edit payment for ${record.guestName}`}>Edit</button></td></tr>)}
+      {visibleRecords.map((record) => <tr key={record.id}><td>{new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "short", timeZone: "America/Toronto" }).format(new Date(record.transactedAt))}</td><td>{record.guestName}<small>{record.bookingId}</small></td><td>{record.technician}</td><td><div className={styles.serviceLines}>{record.services.length ? record.services.map((service, serviceIndex) => <div className={styles.serviceLine} key={`${service.name}-${serviceIndex}`}><span>{service.name}<small>{money(Number(service.amount) || 0)}</small>{service.modifiers?.map((modifier, modifierIndex) => <small className={styles.serviceModifier} key={`${modifier.name}-${modifierIndex}`}>↳ {modifier.name} · {money(Number(modifier.amount) || 0)}</small>)}</span></div>) : "—"}</div></td><td>{money(Number(record.serviceSubtotal))}</td><td>{money(Number(record.tipAmount))}{record.squareTipAmount !== null && <small>Square synced</small>}</td><td><span className={`reports-payment is-${record.paymentMethod.toLowerCase()}`}>{record.paymentMethod}</span></td><td>{record.squareOrderId ?? "—"}</td><td><button type="button" className={styles.editPayment} onClick={() => setPaymentTarget({ bookingId: record.bookingId, title: record.guestName, startAt: record.transactedAt })} aria-label={`Edit payment for ${record.guestName}`}>Edit</button></td></tr>)}
       {visibleRecords.length === 0 && <tr><td className="reports-empty" colSpan={9}>{reports.isLoading ? "Loading transactions…" : "No checkout transactions in this date range yet."}</td></tr>}
     </tbody></table></div>
     <p className="reports-payroll-note">Estimated turns = pre-tax service sales ÷ $15. Square tip sync refreshes recorded tips for matching orders; payment method remains the staff selection made at checkout.</p>
-    {paymentTarget && <PaymentOverrideDialog target={paymentTarget} staffNames={TECHNICIANS} onClose={() => setPaymentTarget(null)} onSaved={() => void reports.mutate()} />}
+    {paymentTarget && <PaymentOverrideDialog target={paymentTarget} staffNames={technicianNames} onClose={() => setPaymentTarget(null)} onSaved={() => void reports.mutate()} />}
   </section>;
 }

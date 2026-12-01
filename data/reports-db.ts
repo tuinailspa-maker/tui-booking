@@ -17,7 +17,7 @@ export const serviceRevenueReports = pgTable("service_revenue_reports", {
   businessDate: date("business_date").notNull(),
   guestName: text("guest_name").notNull(),
   technician: text("technician").notNull(),
-  services: jsonb("services").notNull().$type<Array<{ name: string; amount: number }>>(),
+  services: jsonb("services").notNull().$type<Array<{ name: string; amount: number; modifiers?: Array<{ name: string; amount: number }> }>>(),
   serviceSubtotal: numeric("service_subtotal", { precision: 10, scale: 2 }).notNull(),
   tipAmount: numeric("tip_amount", { precision: 10, scale: 2 }).notNull().default("0"),
   paymentMethod: text("payment_method").notNull(),

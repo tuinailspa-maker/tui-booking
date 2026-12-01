@@ -11,7 +11,7 @@ type TipRecord = {
   businessDate: string;
   guestName: string;
   technician: string;
-  services: Array<{ name: string; amount: number }>;
+  services: Array<{ name: string; amount: number; modifiers?: Array<{ name: string; amount: number }> }>;
   serviceSubtotal: string;
   tipAmount: string;
   paymentMethod: "Card" | "Cash";

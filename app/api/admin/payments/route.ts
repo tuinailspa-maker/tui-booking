@@ -10,7 +10,8 @@ const NO_STORE = { "Cache-Control": "no-store" };
 const MAX_CENTS = 10_000_000;
 const ORDER_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
-type GuestInput = { guestIndex: number; guestName: string; technician: string; services: { name: string; amount: number }[]; serviceSubtotal: number };
+type ReportService = { name: string; amount: number; modifiers?: { name: string; amount: number }[] };
+type GuestInput = { guestIndex: number; guestName: string; technician: string; services: ReportService[]; serviceSubtotal: number };
 
 const forbidden = () => NextResponse.json({ error: "Only the owner can edit payments." }, { status: 403, headers: NO_STORE });
 const cleanText = (value: unknown, max = 120) => typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -42,12 +43,28 @@ function parseGuests(value: unknown): GuestInput[] | null {
     const item = raw as Record<string, unknown>;
     const subtotalCents = toCents(item.serviceSubtotal);
     if (subtotalCents === null || !Array.isArray(item.services) || item.services.length > 30) return null;
-    const services = item.services.flatMap((service) => {
-      const entry = service as Record<string, unknown>;
-      const cents = toCents(entry?.amount);
-      const name = cleanText(entry?.name);
-      return name && cents !== null ? [{ name, amount: cents / 100 }] : [];
-    });
+    const services: ReportService[] = [];
+    for (const rawService of item.services) {
+      if (!rawService || typeof rawService !== "object") return null;
+      const entry = rawService as Record<string, unknown>;
+      const cents = toCents(entry.amount);
+      const name = cleanText(entry.name);
+      if (!name || cents === null) return null;
+      let modifiers: { name: string; amount: number }[] | undefined;
+      if (entry.modifiers !== undefined) {
+        if (!Array.isArray(entry.modifiers) || entry.modifiers.length > 20) return null;
+        modifiers = [];
+        for (const rawModifier of entry.modifiers) {
+          if (!rawModifier || typeof rawModifier !== "object") return null;
+          const modifier = rawModifier as Record<string, unknown>;
+          const modifierName = cleanText(modifier.name);
+          const modifierCents = toCents(modifier.amount);
+          if (!modifierName || modifierCents === null) return null;
+          modifiers.push({ name: modifierName, amount: modifierCents / 100 });
+        }
+      }
+      services.push({ name, amount: cents / 100, ...(modifiers ? { modifiers } : {}) });
+    }
     guests.push({ guestIndex: position, guestName: cleanText(item.guestName) || `Guest ${position + 1}`, technician: cleanText(item.technician, 60) || "Unassigned", services, serviceSubtotal: subtotalCents / 100 });
   }
   return guests;

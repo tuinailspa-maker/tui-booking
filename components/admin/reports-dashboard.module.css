@@ -59,3 +59,6 @@
 .editPayment { min-height: 28px; padding: 0 10px; border: 1px solid #d9dce0; border-radius: 6px; background: #fff; color: #264b35; font-size: 11px; font-weight: 600; cursor: pointer; }
 .editPayment:hover { border-color: #264b35; }
 .editPayment:focus-visible, .paymentSync input:focus-visible { outline: 2px solid #264b35; outline-offset: 1px; }
+.serviceLines { display: grid; min-width: 140px; gap: 6px; }
+.serviceLine { color: #34383e; font-size: 9px; font-weight: 600; }
+.serviceModifier { color: #737983; font-weight: 400; }
