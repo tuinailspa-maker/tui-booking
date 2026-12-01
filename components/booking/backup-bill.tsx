@@ -874,12 +874,16 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
     guests: guests.map((items, index) => ({
       name: receiptGuestName(index),
       technician: technicians[index] || "—",
-      items: items.map(({ service, addOnKey, price }) => ({
-        name: serviceDisplayName(service, receiptLanguage),
-        duration: selectedServiceDuration(service, addOnKey),
-        price: itemEffectivePrice(index, service.id, addOnKey),
-        ...(service.addOn && service.addOn.key === addOnKey ? { addOnName: receiptLanguage === "en" ? service.addOn.nameEn : service.addOn.nameFr, addOnPrice: service.addOn.priceCad } : {}),
-      })),
+      items: items.map(({ service, addOnKey }) => {
+        const totalPrice = itemEffectivePrice(index, service.id, addOnKey);
+        const addOnPrice = service.addOn?.key === addOnKey ? Math.min(service.addOn.priceCad, totalPrice) : 0;
+        return {
+          name: serviceDisplayName(service, receiptLanguage),
+          duration: selectedServiceDuration(service, addOnKey),
+          price: totalPrice - addOnPrice,
+          ...(addOnPrice > 0 && service.addOn ? { addOnName: receiptLanguage === "en" ? service.addOn.nameEn : service.addOn.nameFr, addOnPrice } : {}),
+        };
+      }),
     })),
     subtotal,
     discount: discountAmount,

@@ -7,7 +7,7 @@ export type AppointmentSegment = { duration_minutes: number; service_variation_i
 
 export class SegmentMappingError extends Error {
   constructor(
-    readonly code: "SERVICE_VARIATION_NOT_FOUND" | "SURCHARGE_VARIATION_NOT_FOUND" | "NO_BOOKABLE_SERVICE" | "SEGMENT_TOTAL_MISMATCH",
+    readonly code: "SERVICE_VARIATION_NOT_FOUND" | "SERVICE_PRICE_MISMATCH" | "SURCHARGE_VARIATION_NOT_FOUND" | "SURCHARGE_PRICE_MISMATCH" | "NO_BOOKABLE_SERVICE" | "SEGMENT_TOTAL_MISMATCH",
     readonly field: string | null,
     message: string,
   ) {
@@ -46,6 +46,17 @@ export function buildGuestSegments(
     }
     const requestedAddOnMinutes = line.addOnKey && service.addOn ? service.addOn.durationMinutes : 0;
     const surcharge = line.addOnKey ? live.get(surchargeLinkKey(line.serviceId, line.addOnKey)) : undefined;
+    if (line.addOnKey && service.addOn) {
+      if (variation.priceCents !== line.basePriceCents) {
+        throw new SegmentMappingError("SERVICE_PRICE_MISMATCH", line.serviceId, `Square's base price for "${line.nameEn}" does not match the salon menu. Sync the Square catalog before booking this add-on.`);
+      }
+      if (!surcharge) {
+        throw new SegmentMappingError("SURCHARGE_VARIATION_NOT_FOUND", surchargeLinkKey(line.serviceId, line.addOnKey), `Square has no bookable variation for the ${service.addOn.nameEn} add-on. Sync the Square catalog before booking this add-on.`);
+      }
+      if (surcharge.priceCents !== line.addOnPriceCents) {
+        throw new SegmentMappingError("SURCHARGE_PRICE_MISMATCH", surchargeLinkKey(line.serviceId, line.addOnKey), `Square's ${service.addOn.nameEn} price does not match the salon menu. Sync the Square catalog before booking this add-on.`);
+      }
+    }
     const addOnMinutes = surcharge ? requestedAddOnMinutes : 0;
     segments.push({ duration_minutes: line.durationMinutes - addOnMinutes, service_variation_id: variation.variationId, service_variation_version: variation.version, team_member_id: teamMemberId });
     if (line.addOnKey && surcharge) {

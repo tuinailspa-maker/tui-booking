@@ -247,6 +247,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: SLOT_UNAVAILABLE_MESSAGE, step: "availability_check", detail }, { status: 409 });
     }
 
+    const segmentsByGuest = await buildAppointmentSegments(parsed, assignment.members.map((member) => member.teamMemberId));
+    const segmentMismatch = segmentsByGuest.findIndex((segments, index) => segments.reduce((sum, segment) => sum + segment.duration_minutes, 0) !== guestAssignments[index].durationMinutes);
+    if (segmentMismatch >= 0) {
+      return NextResponse.json({ error: "Square booking failed.", step: "segment_duration", detail: `Guest ${segmentMismatch + 1}'s Square segments do not add up to the selected services' duration.` }, { status: 502 });
+    }
+
     const { customer } = await squareRequest<{ customer: { id: string } }>("create_customer", "/customers", {
       idempotency_key: `${parsed.requestId}-customer`,
       given_name: parsed.client.firstName,
@@ -255,12 +261,6 @@ export async function POST(request: Request) {
       phone_number: toE164(parsed.client.countryCode, parsed.client.phone),
       note: parsed.client.notes || undefined,
     });
-
-    const segmentsByGuest = await buildAppointmentSegments(parsed, assignment.members.map((member) => member.teamMemberId));
-    const segmentMismatch = segmentsByGuest.findIndex((segments, index) => segments.reduce((sum, segment) => sum + segment.duration_minutes, 0) !== guestAssignments[index].durationMinutes);
-    if (segmentMismatch >= 0) {
-      return NextResponse.json({ error: "Square booking failed.", step: "segment_duration", detail: `Guest ${segmentMismatch + 1}'s Square segments do not add up to the selected services' duration.` }, { status: 502 });
-    }
 
     // Step 2: re-verify live Square availability immediately before /v2/bookings, in case a column
     // was closed, blocked, or booked on the Square Dashboard while the customer record was created.
