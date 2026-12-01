@@ -24,6 +24,7 @@ type ReportRecord = {
 type ReportsPayload = { records: ReportRecord[]; webhookConfigured: boolean };
 type Period = "today" | "week" | "biweekly" | "custom";
 const TECHNICIANS = ["Jenny", "Melika", "Nana"];
+const OPTION_TECHNICIANS = ["Option 1", "Option 2"];
 const EMPTY_REPORTS: ReportRecord[] = [];
 const fetcher = async (url: string): Promise<ReportsPayload> => {
   const response = await fetch(url, { cache: "no-store" });
@@ -51,6 +52,26 @@ function dateRange(period: Period, today: string, customFrom: string, customTo: 
 function money(value: number) {
   return new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD" }).format(value);
 }
+function printOptionSlip(records: ReportRecord[], technician: string) {
+  const escapeHtml = (value: string) => value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] as string);
+  const sales = records.reduce((sum, record) => sum + Number(record.serviceSubtotal), 0);
+  const tips = records.reduce((sum, record) => sum + Number(record.tipAmount), 0);
+  const lines = records.map((record) => `<article><small>${escapeHtml(new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "short", timeZone: "America/Toronto" }).format(new Date(record.transactedAt)))}</small><strong>${escapeHtml(record.guestName)}</strong><small>${escapeHtml(record.services.map((service) => service.name).join(", ") || "Service")}</small><div><span>Service sales</span><b>${money(Number(record.serviceSubtotal))}</b></div><div><span>Tip · ${escapeHtml(record.paymentMethod)}</span><b>${money(Number(record.tipAmount))}</b></div></article>`).join("");
+  const frame = document.createElement("iframe");
+  frame.setAttribute("aria-hidden", "true");
+  frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
+  document.body.appendChild(frame);
+  const doc = frame.contentDocument;
+  const win = frame.contentWindow;
+  if (!doc || !win) { frame.remove(); return; }
+  doc.open();
+  doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(technician)} report</title><style>@page{size:58mm auto;margin:0}*{box-sizing:border-box}html,body{width:58mm;margin:0;color:#000;background:#fff;font:12px/1.35 Arial,sans-serif}main{padding:4mm}header{border-bottom:1px dashed #000;padding-bottom:3mm;margin-bottom:3mm}h1{font-size:16px;margin:0 0 2mm}p{margin:0;font-size:11px}article{padding:2mm 0;border-bottom:1px dotted #555;break-inside:avoid}article>small,article>strong{display:block;overflow-wrap:anywhere}article>small{font-size:10px}article>strong{margin:1mm 0}article div,.total{display:flex;justify-content:space-between;gap:2mm;margin-top:1mm}.totals{margin-top:3mm;padding-top:2mm;border-top:1px solid #000}.total.grand{margin-top:2mm;padding-top:2mm;border-top:2px solid #000;font-size:13px;font-weight:bold}.empty{padding:4mm 0}</style></head><body><main><header><h1>${escapeHtml(technician)}</h1><p>Service report · ${escapeHtml(montrealToday())}</p></header>${lines || '<p class="empty">No matching transactions.</p>'}<section class="totals"><div class="total"><span>Transactions</span><b>${records.length}</b></div><div class="total"><span>Service sales</span><b>${money(sales)}</b></div><div class="total"><span>Tips</span><b>${money(tips)}</b></div><div class="total grand"><span>Sales + tips</span><b>${money(sales + tips)}</b></div></section></main></body></html>`);
+  doc.close();
+  const cleanup = () => setTimeout(() => frame.remove(), 500);
+  win.addEventListener("afterprint", cleanup, { once: true });
+  setTimeout(() => { win.focus(); win.print(); setTimeout(() => frame.isConnected && frame.remove(), 60_000); }, 150);
+}
+
 function exportCsv(records: ReportRecord[]) {
   const rows = [["Date (Montreal)", "Booking ID", "Guest", "Technician", "Services", "Pre-tax Service Sales (CAD)", "Tip (CAD)", "Payment Method", "Square Order ID"]];
   for (const record of records) rows.push([
@@ -89,9 +110,10 @@ export function ReportsDashboard() {
   const key = range.from && range.to && range.from <= range.to ? `/api/admin/reports?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}` : null;
   const reports = useSWR<ReportsPayload>(key, fetcher, { revalidateOnFocus: false });
   const records = reports.data?.records ?? EMPTY_REPORTS;
-  const unassigned = records.filter((record) => !TECHNICIANS.includes(record.technician));
-  const technicianRows = [...TECHNICIANS.map((name) => ({ name, records: records.filter((record) => record.technician === name) })), { name: "Unassigned", records: unassigned }, { name: "Total", records }];
-  const visibleRecords = useMemo(() => records.filter((record) => !technicianFilter || (technicianFilter === "Unassigned" ? !TECHNICIANS.includes(record.technician) : technicianFilter === "Total" || record.technician === technicianFilter)), [records, technicianFilter]);
+  const presentOptionTechnicians = OPTION_TECHNICIANS.filter((name) => records.some((record) => record.technician === name));
+  const unassigned = records.filter((record) => !TECHNICIANS.includes(record.technician) && !OPTION_TECHNICIANS.includes(record.technician));
+  const technicianRows = [...TECHNICIANS.map((name) => ({ name, records: records.filter((record) => record.technician === name) })), ...presentOptionTechnicians.map((name) => ({ name, records: records.filter((record) => record.technician === name) })), { name: "Unassigned", records: unassigned }, { name: "Total", records }];
+  const visibleRecords = useMemo(() => records.filter((record) => !technicianFilter || (technicianFilter === "Unassigned" ? !TECHNICIANS.includes(record.technician) && !OPTION_TECHNICIANS.includes(record.technician) : technicianFilter === "Total" || record.technician === technicianFilter)), [records, technicianFilter]);
 
   async function syncPayments() {
     setPaymentSyncing(true);
@@ -128,7 +150,7 @@ export function ReportsDashboard() {
   }
 
   return <section className={`reports-panel ${styles.root}`} aria-labelledby="reports-title">
-    <div className="reports-heading"><div><span className="admin-eyebrow">REVENUE & PAYROLL</span><h2 id="reports-title">Service reports</h2><p>Checkout totals, tips, and technician turns · all dates in Montréal time</p></div><div className="reports-actions"><button type="button" className="admin-secondary-button" onClick={() => void syncTips()} disabled={syncing || !records.some((record) => record.squareOrderId)}>{syncing ? "Syncing tips…" : "Sync Tips from Square"}</button><button type="button" className="admin-primary-button" onClick={() => exportCsv(visibleRecords)} disabled={visibleRecords.length === 0}>Export CSV</button></div></div>
+    <div className="reports-heading"><div><span className="admin-eyebrow">REVENUE & PAYROLL</span><h2 id="reports-title">Service reports</h2><p>Checkout totals, tips, and technician turns · all dates in Montréal time</p></div><div className="reports-actions"><button type="button" className="admin-secondary-button" onClick={() => void syncTips()} disabled={syncing || !records.some((record) => record.squareOrderId)}>{syncing ? "Syncing tips…" : "Sync Tips from Square"}</button><button type="button" className="admin-secondary-button" onClick={() => printOptionSlip(visibleRecords, technicianFilter ?? "")} disabled={!OPTION_TECHNICIANS.includes(technicianFilter ?? "") || visibleRecords.length === 0}>Print 58mm Option slip</button><button type="button" className="admin-primary-button" onClick={() => exportCsv(visibleRecords)} disabled={visibleRecords.length === 0}>Export CSV</button></div></div>
     <form className={styles.paymentSync} onSubmit={(event) => { event.preventDefault(); void syncPayments(); }}>
       <div><strong>Pull missing Square card payments</strong><span>Matches card sales from Square POS / Appointments to bookings for one day (Montréal time); unmatched sales become walk-in records.</span></div>
       <label>Date<input type="date" value={syncDate} max={today} required onChange={(event) => setSyncDate(event.target.value)} /></label>

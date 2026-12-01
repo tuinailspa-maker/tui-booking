@@ -171,7 +171,7 @@ function sumCents(values: number[]) {
 
 function buildRows(records: TipRecord[], roster: string[]): TechnicianRow[] {
   const cardBills = records.filter((record) => record.paymentMethod === "Card");
-  const names = Array.from(new Set([...roster, ...cardBills.map((record) => record.technician)])).filter((name) => isSlipTechnician(name.trim()));
+  const names = Array.from(new Set([...roster, ...records.map((record) => record.technician)])).filter((name) => isSlipTechnician(name.trim()));
   return names.map((name) => {
     const bills = cardBills.filter((record) => record.technician === name);
     return {
@@ -186,7 +186,7 @@ function buildRows(records: TipRecord[], roster: string[]): TechnicianRow[] {
 
 function isSlipTechnician(name: string) {
   const normalized = name.trim();
-  return Boolean(normalized) && normalized.toLowerCase() !== "walk-in" && !/^option(?:\b|\d)/i.test(normalized);
+  return Boolean(normalized) && normalized.toLowerCase() !== "walk-in";
 }
 
 function printHtml(html: string) {
@@ -226,7 +226,7 @@ function buildSlipHtml(rows: TechnicianRow[], format: "a4" | "58mm", range: { fr
   const thermal = format === "58mm";
   const slips = rows.map((row) => {
     const lines = row.bills.map((bill) => thermal
-      ? `<div class="line"><span class="line-info"><span class="line-date">${escapeHtml(dateTime(bill.transactedAt, lang))}</span><span class="line-guest">${escapeHtml(bill.guestName)}</span></span><b>${money(Number(bill.tipAmount), lang)}</b></div>`
+      ? `<div class="line"><span class="line-info"><span class="line-date">${escapeHtml(dateTime(bill.transactedAt, lang))}</span><span class="line-guest">${escapeHtml(bill.guestName)}</span><span class="line-services">${escapeHtml(bill.services.map((service) => service.name).join(", ") || "Service")}</span><span class="line-sales">${t.serviceAmount}: ${money(Number(bill.serviceSubtotal), lang)}</span></span><b>${money(Number(bill.tipAmount), lang)}</b></div>`
       : `<tr><td>${escapeHtml(dateTime(bill.transactedAt, lang))}</td><td>${escapeHtml(bill.guestName)}</td><td>${escapeHtml(bill.services.map((service) => service.name).join(", "))}</td><td class="num">${money(Number(bill.serviceSubtotal), lang)}</td><td class="num">${money(Number(bill.tipAmount), lang)}</td></tr>`).join("");
     const body = thermal
       ? `${lines || `<p class="empty">${t.empty}</p>`}`
@@ -235,7 +235,7 @@ function buildSlipHtml(rows: TechnicianRow[], format: "a4" | "58mm", range: { fr
       <header><strong>Tui Nail Spa</strong><span>${t.slipTitle}</span></header>
       <div class="meta"><div><span>${t.technician}</span><b>${escapeHtml(row.name)}</b></div><div><span>${t.period}</span><b>${range.from} → ${range.to}</b></div></div>
       ${body}
-      <div class="totals"><div class="row"><span>${t.billCount}</span><b>${row.bills.length}</b></div><div class="row"><span>${t.tippedBills}</span><b>${row.tippedBills}</b></div><div class="row"><span>${t.subtotal}</span><b>${money(row.subtotal, lang)}</b></div><div class="row grand"><span>${t.tips}</span><b>${money(row.tips, lang)}</b></div></div>
+      <div class="totals"><div class="row"><span>${t.billCount}</span><b>${row.bills.length}</b></div><div class="row"><span>${t.tippedBills}</span><b>${row.tippedBills}</b></div><div class="row"><span>${t.subtotal}</span><b>${money(row.subtotal, lang)}</b></div><div class="row"><span>${t.tips}</span><b>${money(row.tips, lang)}</b></div><div class="row grand"><span>${t.serviceAmount} + ${t.tips}</span><b>${money(row.subtotal + row.tips, lang)}</b></div></div>
       <footer><div class="sign">${t.signature}</div><small>${t.printedAt} ${escapeHtml(printed)} · ${t.card}</small></footer>
     </section>`;
   }).join("");
@@ -283,7 +283,7 @@ export function TechnicianTipsSummary({ technicians = [] }: { technicians?: stri
   const tips = useSWR<TipsPayload>(validRange ? `/api/admin/reports?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}` : null, fetcher, { revalidateOnFocus: false });
   const records = tips.data?.records ?? EMPTY;
   const isStaff = tips.data?.role === "staff";
-  const roster = useMemo(() => isStaff ? [tips.data?.viewer ?? ""] : technicians.filter((name) => name && name !== "Walk-in" && !/^Option\s/i.test(name)), [isStaff, tips.data?.viewer, technicians]);
+  const roster = useMemo(() => isStaff ? [tips.data?.viewer ?? ""] : technicians.filter((name) => name && name !== "Walk-in"), [isStaff, tips.data?.viewer, technicians]);
   const rows = useMemo(() => buildRows(records, roster), [records, roster]);
   const technicianOptions = rows.filter((row) => isSlipTechnician(row.name)).map((row) => row.name);
   const activeTechnician = selectedTechnician && technicianOptions.includes(selectedTechnician) ? selectedTechnician : null;
