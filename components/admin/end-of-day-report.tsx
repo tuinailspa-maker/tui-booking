@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import useSWR from "swr";
+import { openAppUrl, printReturnUrl } from "@/lib/print-return";
 import "./end-of-day-report.css";
 
 export type ReportRecord = {
@@ -100,6 +101,21 @@ export function printDocument(html: string) {
   setTimeout(() => { view.focus(); view.print(); setTimeout(() => frame.isConnected && frame.remove(), 60000); }, 250);
 }
 
+function isIOSDevice() {
+  return /iPad|iPhone|iPod/.test(navigator.userAgent)
+    || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+function print58mm(html: string) {
+  if (!isIOSDevice()) {
+    printDocument(html);
+    return;
+  }
+
+  const back = encodeURIComponent(printReturnUrl());
+  openAppUrl(`starpassprnt://v1/print/nopreview?size=2&drawer=off&html=${encodeURIComponent(html)}&back=${back}`);
+}
+
 function thermalHtml(dateLabel: string, sections: TechnicianSection[], grand: Totals | null) {
   const line = (left: string, right: string) => `<div class="ln"><span>${escapeHtml(left)}</span><span>${escapeHtml(right)}</span></div>`;
   const body = sections.map((section) => `
@@ -112,16 +128,19 @@ function thermalHtml(dateLabel: string, sections: TechnicianSection[], grand: To
     <div class="ln b big"><span>TECH TOTAL</span><span>${money(section.totals.total)}</span></div></div>`).join("");
   const grandBlock = grand ? `<div class="rule dbl"></div><div class="tech">ALL STAFF</div>${line("Clients", String(grand.count))}${line("Service price", money(grand.price))}${line("Discount", discountMoney(grand.discount))}${line("Tax (GST+QST)", money(grand.tax))}${line("Tips", money(grand.tips))}<div class="ln b big"><span>GRAND TOTAL</span><span>${money(grand.total)}</span></div>` : "";
   return `<!doctype html><html><head><meta charset="utf-8"><title>End of Day ${escapeHtml(dateLabel)}</title><style>
-    @page { size: 80mm auto; margin: 3mm; }
-    * { box-sizing: border-box; }
-    body { margin: 0; width: 72mm; font: 11px/1.35 "Courier New", ui-monospace, monospace; color: #000; }
-    .hd { text-align: center; } .hd h1 { font-size: 15px; margin: 0 0 2px; } .hd p { margin: 0; font-size: 10px; }
-    .title { text-align: center; font-weight: 700; margin: 6px 0 2px; letter-spacing: .5px; }
-    .rule { border-top: 1px dashed #000; margin: 5px 0; } .rule.dbl { border-top: 2px solid #000; }
-    .tech { font-weight: 700; font-size: 12px; text-transform: uppercase; margin: 6px 0 3px; }
-    .ln { display: flex; justify-content: space-between; gap: 6px; } .ln span:first-child { overflow-wrap: anywhere; }
-    .b { font-weight: 700; } .big { font-size: 12px; margin-top: 2px; }
-    .item { margin-bottom: 4px; } .svc, .sm { font-size: 10px; } .ft { text-align: center; font-size: 10px; margin-top: 8px; }
+    @page { size: 58mm auto; margin: 0; }
+    * { box-sizing: border-box; word-break: normal; overflow-wrap: break-word; color: #000000 !important; border-color: #000000 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    html, body { width: 384px; max-width: 384px; margin: 0; padding: 0; background: #ffffff; color: #000000; -webkit-text-size-adjust: none; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body { padding: 10px 10px 12px 6px; font: 800 16px/1.3 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; font-variant-numeric: tabular-nums; }
+    .hd { text-align: center; } .hd h1 { font-size: 22px; font-weight: 800; line-height: 1.2; margin: 0 0 2px; } .hd p { margin: 0; font-size: 15px; font-weight: 700; line-height: 1.3; }
+    .title { text-align: center; font-size: 18px; font-weight: 800; margin: 6px 0 2px; letter-spacing: .5px; }
+    .rule { border-top: 1px dashed #000000; margin: 6px 0; } .rule.dbl { border-top: 2px solid #000000; }
+    .tech { font-weight: 800; font-size: 18px; text-transform: uppercase; margin: 8px 0 4px; }
+    .ln { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 16px; font-weight: 800; line-height: 1.3; }
+    .ln span:first-child { flex: 1 1 auto; min-width: 0; word-break: normal; overflow-wrap: normal; }
+    .ln span:last-child { flex: 0 0 auto; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+    .b { font-weight: 800; } .big { font-size: 20px; font-weight: 800; margin-top: 3px; }
+    .item { margin-bottom: 6px; } .svc { font-size: 16px; font-weight: 800; line-height: 1.3; } .sm { font-size: 15px; font-weight: 700; line-height: 1.3; } .ft { text-align: center; font-size: 15px; font-weight: 700; margin-top: 8px; }
   </style></head><body>
     <div class="hd"><h1>${SPA.name}</h1><p>${escapeHtml(SPA.address)}</p><p>Tel: ${SPA.phone}</p><p>GST: ${SPA.gst}</p><p>QST: ${SPA.qst}</p></div>
     <div class="rule"></div><div class="title">END OF DAY · TỔNG KẾT NGÀY</div><div class="ln"><span>Date</span><span>${escapeHtml(dateLabel)}</span></div>
@@ -190,6 +209,7 @@ export function EndOfDayReport({ initialDate, role, viewerName, technicians }: {
     return [...new Set([...technicians, ...recorded])];
   }, [visibleRecords, role, technicians]);
   const printScope = role === "staff" ? "My" : technicianFilter === "all" ? "All Staff" : technicianFilter;
+  const hasReportRows = sections.some((section) => section.rows.length > 0);
 
   return <section className="eod-report" aria-labelledby="eod-title">
     <div className="eod-heading">
@@ -199,8 +219,8 @@ export function EndOfDayReport({ initialDate, role, viewerName, technicians }: {
         <p>{role === "staff" ? `${viewerName} · your checkouts only` : "Every checkout recorded in the dashboard, grouped by technician"}</p>
       </div>
       <div className="eod-print-actions">
-        <button type="button" className="admin-secondary-button" disabled={sections.length === 0} onClick={(event) => { event.preventDefault(); event.stopPropagation(); printDocument(thermalHtml(dateLabel, sections, grand)); }}>Print {printScope} Slip (80mm / Star mPOP)</button>
-        <button type="button" className="admin-primary-button" disabled={sections.length === 0} onClick={(event) => { event.preventDefault(); event.stopPropagation(); printDocument(fullReportHtml(dateLabel, sections, grand)); }}>{role === "owner" && technicianFilter === "all" ? "Print All Staff Summary (A4 / PDF)" : `Print ${printScope} Report (A4 / PDF)`}</button>
+        <button type="button" className="admin-secondary-button" disabled={!hasReportRows} onClick={(event) => { event.preventDefault(); event.stopPropagation(); print58mm(thermalHtml(dateLabel, sections, grand)); }}>Print {printScope} Slip (58mm / Star mPOP)</button>
+        <button type="button" className="admin-primary-button" disabled={!hasReportRows} onClick={(event) => { event.preventDefault(); event.stopPropagation(); printDocument(fullReportHtml(dateLabel, sections, grand)); }}>{role === "owner" && technicianFilter === "all" ? "Print All Staff Summary (A4 / PDF)" : `Print ${printScope} Report (A4 / PDF)`}</button>
       </div>
     </div>
 
