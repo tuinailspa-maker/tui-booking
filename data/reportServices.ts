@@ -53,7 +53,7 @@ export function normalizeReportServices(services: ReportServiceLine[]): ReportSe
     }
     return {
       ...line,
-      name: serviceDisplayName(service, "en"),
+      name: service.id === "treatment-extra-calcium-strong-gel" ? "Extra Strong Calcium gel" : serviceDisplayName(service, "en"),
       amount,
       durationMinutes: service.durationMinutes,
       ...(modifiers.length ? { modifiers } : {}),
