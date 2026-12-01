@@ -321,18 +321,36 @@ export async function DELETE(request: Request) {
   const operationId = typeof input.mergeRequestId === "string" && input.mergeRequestId.length <= 100 ? input.mergeRequestId : randomUUID();
   const primaryBookingId = parseBookingId(input.primaryBookingId);
   const secondaryBookingId = parseBookingId(input.secondaryBookingId);
-  if (!primaryBookingId || !secondaryBookingId || primaryBookingId === secondaryBookingId) return responseError("Choose a valid appointment to unmerge.", 400);
+  const unmergeAll = input.unmergeAll === true;
+  if (!primaryBookingId || (!unmergeAll && (!secondaryBookingId || primaryBookingId === secondaryBookingId))) return responseError("Choose a valid appointment to unmerge.", 400);
   let replacementOrderId: string | null = null;
   try {
+    const groupRows = await reportsDb.select().from(appointmentBillMerges).where(and(
+      eq(appointmentBillMerges.userId, REPORT_USER_ID),
+      eq(appointmentBillMerges.primaryBookingId, primaryBookingId),
+    )).orderBy(asc(appointmentBillMerges.createdAt), asc(appointmentBillMerges.secondaryBookingId));
+    if (groupRows.length === 0) return responseError("This bill has no merged appointments.", 404);
+
+    if (unmergeAll) {
+      const bookingIds = [primaryBookingId, ...groupRows.map((row) => row.secondaryBookingId)];
+      if (await hasCheckout(bookingIds)) return responseError("A paid bill cannot be unmerged.", 409);
+      const orderIds = Array.from(new Set(groupRows.map((row) => row.combinedSquareOrderId).filter((id): id is string => Boolean(id))));
+      if (orderIds.length > 0 && (!process.env.SQUARE_ACCESS_TOKEN || !process.env.SQUARE_LOCATION_ID)) return responseError("Square is not configured.", 503);
+      for (const orderId of orderIds) await cancelOpenSquareOrder(orderId);
+      await reportsDb.transaction(async (tx) => {
+        await tx.delete(appointmentBillMerges).where(and(
+          eq(appointmentBillMerges.userId, REPORT_USER_ID),
+          eq(appointmentBillMerges.primaryBookingId, primaryBookingId),
+        ));
+      });
+      return NextResponse.json({ merges: await getMergeRows() }, { headers: NO_STORE });
+    }
+
     const relation = and(
       eq(appointmentBillMerges.userId, REPORT_USER_ID),
       eq(appointmentBillMerges.primaryBookingId, primaryBookingId),
       eq(appointmentBillMerges.secondaryBookingId, secondaryBookingId),
     );
-    const groupRows = await reportsDb.select().from(appointmentBillMerges).where(and(
-      eq(appointmentBillMerges.userId, REPORT_USER_ID),
-      eq(appointmentBillMerges.primaryBookingId, primaryBookingId),
-    )).orderBy(asc(appointmentBillMerges.createdAt), asc(appointmentBillMerges.secondaryBookingId));
     const currentRow = groupRows.find((row) => row.secondaryBookingId === secondaryBookingId);
     if (!currentRow) return responseError("This appointment is not part of that bill.", 404);
     if (await hasCheckout([primaryBookingId, secondaryBookingId])) return responseError("A paid bill cannot be unmerged.", 409);
