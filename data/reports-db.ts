@@ -41,6 +41,7 @@ export const appointmentBillMerges = pgTable("appointment_bill_merges", {
   secondaryBookingId: text("secondary_booking_id").notNull(),
   primaryGuestCount: integer("primary_guest_count").notNull().default(1),
   secondaryGuestCount: integer("secondary_guest_count").notNull().default(1),
+  combinedSquareOrderId: text("combined_square_order_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
   unique("appointment_bill_merges_user_secondary_key").on(table.userId, table.secondaryBookingId),

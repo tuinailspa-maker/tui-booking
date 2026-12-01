@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { after, NextResponse } from "next/server";
-import { orderBusinessDate, syncSquareDate, torontoDate } from "@/data/squareCheckoutSync";
+import { orderBusinessDate, reconcileMergedSquareOrder, syncSquareDate, torontoDate, type SquarePaymentRecord } from "@/data/squareCheckoutSync";
 import { clearSquareVariationCache } from "@/data/squareVariations";
 import { bumpSquareSyncVersion } from "@/data/squareSync";
 
@@ -54,7 +54,14 @@ export async function POST(request: Request) {
   if (CHECKOUT_EVENT_PREFIXES.some((prefix) => eventType.startsWith(prefix))) {
     after(async () => {
       try {
-        const date = await checkoutDateForEvent(eventType, event?.data?.object);
+        const webhookObject = event?.data?.object;
+        const payment = webhookObject?.payment;
+        const orderId = payment?.order_id ?? webhookObject?.order_updated?.order_id ?? webhookObject?.order_created?.order_id;
+        const paymentRecord = payment?.id && payment.order_id ? payment as SquarePaymentRecord : undefined;
+        if (orderId && await reconcileMergedSquareOrder(orderId, paymentRecord)) {
+          await bumpSquareSyncVersion("merged.order.paid");
+        }
+        const date = await checkoutDateForEvent(eventType, webhookObject);
         if (!date) return;
         const { reconciled, stats } = await syncSquareDate(date);
         if (reconciled.size > 0 || stats.walkIns > 0) await bumpSquareSyncVersion("checkout.reconciled");
@@ -70,7 +77,7 @@ type WebhookObject = {
   booking?: { start_at?: string };
   order_created?: { order_id?: string };
   order_updated?: { order_id?: string; state?: string };
-  payment?: { order_id?: string; status?: string; created_at?: string; updated_at?: string };
+  payment?: { id?: string; order_id?: string; status?: string; created_at?: string; updated_at?: string; source_type?: string; tip_money?: { amount?: number }; card_details?: unknown };
 };
 
 async function checkoutDateForEvent(eventType: string, object: WebhookObject | undefined): Promise<string | null> {

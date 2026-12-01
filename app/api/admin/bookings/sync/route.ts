@@ -6,7 +6,9 @@ const noStore = { "Cache-Control": "no-store" };
 
 export async function POST(request: Request) {
   if (!await isVerifiedOwner(request)) return NextResponse.json({ error: "Only the owner can sync checkouts." }, { status: 403, headers: noStore });
-  const body = await request.json().catch(() => null) as { date?: unknown; bookingId?: unknown } | null;
+  const body = await request.json().catch(() => null) as { date?: unknown; bookingId?: unknown; terminalCheckoutId?: unknown } | null;
+  const terminalCheckoutId = typeof body?.terminalCheckoutId === "string" && /^[A-Za-z0-9_-]{10,255}$/.test(body.terminalCheckoutId) ? body.terminalCheckoutId : "";
+  if (!terminalCheckoutId) return NextResponse.json({ synced: 0, checkout: null }, { headers: noStore });
   const date = typeof body?.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(body.date) ? body.date : null;
   const bookingId = typeof body?.bookingId === "string" ? body.bookingId.slice(0, 180) : null;
   if (!date) return NextResponse.json({ error: "Provide a valid date." }, { status: 400, headers: noStore });

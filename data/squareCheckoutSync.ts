@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { and, eq, gte, inArray } from "drizzle-orm";
+import { and, asc, eq, gte, inArray } from "drizzle-orm";
 import { calculateBill, taxCents } from "@/data/billing";
-import { REPORT_USER_ID, reportsDb, serviceRevenueReports } from "@/data/reports-db";
+import { appointmentBillMerges, REPORT_USER_ID, reportsDb, serviceRevenueReports } from "@/data/reports-db";
 import { SQUARE_API_VERSION } from "@/data/squareConfig";
 import { SQUARE_ADDON_VARIATION_LINK_PREFIX } from "@/data/squareServiceMap";
 import type { SquarePaymentSummary } from "@/data/squarePayment";
@@ -36,6 +36,7 @@ export type VariationIndex = {
 type SquareMoney = { amount?: number };
 type SquareOrder = {
   id: string;
+  location_id?: string;
   reference_id?: string;
   customer_id?: string;
   state?: string;
@@ -43,6 +44,7 @@ type SquareOrder = {
   created_at?: string;
   updated_at?: string;
   metadata?: Record<string, string>;
+  fulfillments?: { pickup_details?: { recipient?: { display_name?: string } } }[];
   line_items?: {
     catalog_object_id?: string;
     name?: string;
@@ -964,6 +966,109 @@ export async function syncSquareDate(date: string, { walkIns = true }: { walkIns
 
 export async function reconcileSquareDate(date: string) {
   return (await syncSquareDate(date)).reconciled;
+}
+
+/** Reconciles a paid combined order directly to its primary booking so the admin drawer sees it as paid. */
+export async function reconcileMergedSquareOrder(orderId: string, eventPayment?: SquarePaymentRecord) {
+  const mergeRows = await reportsDb.select({
+    primaryBookingId: appointmentBillMerges.primaryBookingId,
+    secondaryBookingId: appointmentBillMerges.secondaryBookingId,
+    primaryGuestCount: appointmentBillMerges.primaryGuestCount,
+    secondaryGuestCount: appointmentBillMerges.secondaryGuestCount,
+    combinedSquareOrderId: appointmentBillMerges.combinedSquareOrderId,
+  }).from(appointmentBillMerges).where(and(
+    eq(appointmentBillMerges.userId, REPORT_USER_ID),
+    eq(appointmentBillMerges.combinedSquareOrderId, orderId),
+  )).orderBy(asc(appointmentBillMerges.createdAt), asc(appointmentBillMerges.secondaryBookingId));
+  if (mergeRows.length === 0) return false;
+
+  const result = await squareRequest<{ order?: SquareOrder }>(`/orders/${encodeURIComponent(orderId)}`);
+  const order = result.order;
+  if (!order || order.id !== orderId || order.state === "CANCELED" || (order.location_id && order.location_id !== (process.env.SQUARE_LOCATION_ID || ADMIN_LOCATION_ID))) return false;
+  const createdAt = new Date(order.created_at ?? order.updated_at ?? Date.now());
+  const paymentRecords = await listCompletedPayments(new Date(createdAt.getTime() - 24 * 60 * 60 * 1000), new Date(Date.now() + 60_000));
+  const matchingPayments = new Map(paymentRecords.filter((payment) => payment.order_id === orderId).map((payment) => [payment.id, payment]));
+  if (eventPayment?.order_id === orderId && eventPayment.status === "COMPLETED") matchingPayments.set(eventPayment.id, eventPayment);
+  const payments = [...matchingPayments.values()];
+  if (payments.length === 0 && order.state !== "COMPLETED") return false;
+
+  const tipFromPayments = payments.length ? payments.reduce((sum, payment) => sum + amountOf(payment.tip_money), 0) : undefined;
+  const payment = summarizeOrder(order, tipFromPayments);
+  const index = await extendVariationIndex(await loadVariationIndex(), (order.line_items ?? []).flatMap((item) => [
+    ...(item.catalog_object_id ? [item.catalog_object_id] : []),
+    ...(item.modifiers ?? []).flatMap((modifier) => modifier.catalog_object_id ? [modifier.catalog_object_id] : []),
+  ]));
+  const guestCount = Math.max(1, mergeRows[0].primaryGuestCount) + mergeRows.reduce((sum, row) => sum + Math.max(1, row.secondaryGuestCount), 0);
+  const guestServices = Array.from({ length: guestCount }, (_, guestIndex) => orderReportServices(order, index, guestIndex, guestCount > 1));
+  const weights = guestServices.map((services) => services.reduce((sum, service) => sum + Math.round((service.amount + (service.modifiers ?? []).reduce((modifierSum, modifier) => modifierSum + modifier.amount, 0)) * 100), 0));
+  const subtotalShares = allocate(payment.subtotalCents, weights);
+  const tipShares = allocate(payment.tipCents, subtotalShares);
+  const discountShares = allocate(payment.discountCents, weights);
+  const paymentTimes = payments.map((item) => item.created_at).filter((value): value is string => Boolean(value)).sort();
+  const paidAt = paymentTimes[paymentTimes.length - 1] ?? order.closed_at ?? order.updated_at ?? order.created_at ?? new Date().toISOString();
+  const transactedAt = new Date(paidAt);
+  const cardPaid = payments.some(isCardPayment) || (order.tenders ?? []).some((tender) => tender.type === "CARD");
+  const paymentMethod = cardPaid ? "Card" : "Cash";
+  const primaryBookingId = mergeRows[0].primaryBookingId;
+  const pickupName = order.fulfillments?.[0]?.pickup_details?.recipient?.display_name ?? "";
+  const namesByAppointment = await Promise.all([
+    { bookingId: primaryBookingId, guestCount: Math.max(1, mergeRows[0].primaryGuestCount), primary: true },
+    ...mergeRows.map((row) => ({ bookingId: row.secondaryBookingId, guestCount: Math.max(1, row.secondaryGuestCount), primary: false })),
+  ].map(async ({ bookingId, guestCount: appointmentGuestCount, primary }) => {
+    let booking: SyncBooking | undefined;
+    try { booking = (await squareRequest<{ booking?: SyncBooking }>(`/bookings/${encodeURIComponent(bookingId)}`)).booking; } catch { booking = undefined; }
+    let customer: SquareCustomer | null = null;
+    if (booking?.customer_id) {
+      try { customer = (await squareRequest<{ customer?: SquareCustomer }>(`/customers/${encodeURIComponent(booking.customer_id)}`)).customer ?? null; } catch { customer = null; }
+    }
+    const name = [customer?.given_name, customer?.family_name].filter(Boolean).join(" ") || (primary ? pickupName : "");
+    return Array.from({ length: appointmentGuestCount }, (_, index) => index === 0
+      ? name
+      : name ? `Guest ${index + 1} with ${name}` : "");
+  }));
+  const guestNames = namesByAppointment.flat().map((name, index) => name || `Guest ${index + 1}`);
+
+  for (let guestIndex = 0; guestIndex < guestCount; guestIndex += 1) {
+    const technicianFromNote = (order.line_items ?? []).find((item) => Number(item.note?.match(/\bGuest\s+(\d+)\b/i)?.[1]) === guestIndex + 1)?.note?.match(/Technician:\s*([^·]+)/i)?.[1]?.trim();
+    const record = {
+      id: createHash("sha256").update(`${primaryBookingId}:${guestIndex}`).digest("hex"),
+      userId: REPORT_USER_ID,
+      bookingId: primaryBookingId,
+      guestIndex,
+      transactedAt,
+      businessDate: torontoDate(transactedAt),
+      guestName: guestNames[guestIndex] ?? `Guest ${guestIndex + 1}`,
+      technician: technicianFromNote ?? "Unassigned",
+      services: guestServices[guestIndex],
+      serviceSubtotal: toAmount(subtotalShares[guestIndex] ?? 0),
+      tipAmount: toAmount(tipShares[guestIndex] ?? 0),
+      paymentMethod,
+      squareOrderId: orderId,
+      squareTipAmount: toAmount(tipShares[guestIndex] ?? 0),
+      discountAmount: toAmount(discountShares[guestIndex] ?? 0),
+      appointmentAt: null,
+      updatedAt: new Date(),
+    };
+    await reportsDb.insert(serviceRevenueReports).values(record).onConflictDoUpdate({
+      target: [serviceRevenueReports.userId, serviceRevenueReports.bookingId, serviceRevenueReports.guestIndex],
+      set: {
+        transactedAt: record.transactedAt,
+        businessDate: record.businessDate,
+        guestName: record.guestName,
+        technician: record.technician,
+        services: record.services,
+        serviceSubtotal: record.serviceSubtotal,
+        tipAmount: record.tipAmount,
+        paymentMethod: record.paymentMethod,
+        squareOrderId: record.squareOrderId,
+        squareTipAmount: record.squareTipAmount,
+        discountAmount: record.discountAmount,
+        appointmentAt: record.appointmentAt,
+        updatedAt: record.updatedAt,
+      },
+    });
+  }
+  return true;
 }
 
 /** Business date an order belongs to, for webhook events that only carry an order id. */
