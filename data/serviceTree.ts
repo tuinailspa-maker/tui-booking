@@ -121,8 +121,8 @@ export const serviceTree: ServiceBranch[] = [
       ]),
       service("treatment-collagen", "Collagen", "Collagène", 10, 10),
       service("treatment-extra-callus-remover-heels", "Extra Callus Remover Heels", "Callosités talons", 20, 15),
-        service("treatment-extra-calcium-strong-gel", "Extra Calcium Strong Gel", "Supplément Gel Calcium Renforcé", 10, 15),
-        service("treatment-exfoliating-dry-skin-care", "Exfoliating & Dry-Skin Care", "Soin exfoliant peaux sèches", 20, 15),
+      service("treatment-extra-calcium-strong-gel", "Extra Calcium Strong Gel", "Supplément Gel Calcium Renforcé", 5, 15),
+      service("treatment-exfoliating-dry-skin-care", "Exfoliating & Dry-Skin Care", "Soin exfoliant peaux sèches", 20, 15),
     ]),
     branch("add-on", "Add-on", "Supplément", [
       service("add-on-basic-art", "Basic art — french, simple line, dots", "Décor simple : french, lignes, pois", 10, 15),
