@@ -82,6 +82,7 @@ type ServiceEditorProps = {
   mergedInto?: string;
   onMergeAppointments?: (secondaryBookingIds: string[], bill: MergeBillPayload) => Promise<void>;
   onUnmergeAppointment?: (secondaryBookingId: string, bill: MergeBillPayload) => Promise<void>;
+  onUnmergeAll?: () => Promise<void>;
 };
 
 async function fetchSlotAvailability([url, date, partySize, durationMinutes]: readonly [string, string, number, number]): Promise<Record<string, string[]>> {
@@ -109,7 +110,7 @@ function formatSlot(time: string) {
   return `${hour % 12 || 12}:${String(minute).padStart(2, "0")} ${hour < 12 ? "AM" : "PM"}`;
 }
 
-export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, customerName, customerPhone, startAt, technician, initialTechnicians = [], squareServiceReference = [], onBillSelectionChange, status, busy, checkedOut, squarePayment, onSyncFromSquare, paymentAction, onMarkCheckedOut, walkIn, onCancel, onTechnicianChange, onStatusChange, onSave, onBookingCreated, bookingId, staffNames = ["Jenny", "Melika", "Nana", "Option 1", "Option 2"], mergeCandidates = [], mergedAppointments = [], mergedInto, onMergeAppointments, onUnmergeAppointment }: ServiceEditorProps) {
+export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, customerName, customerPhone, startAt, technician, initialTechnicians = [], squareServiceReference = [], onBillSelectionChange, status, busy, checkedOut, squarePayment, onSyncFromSquare, paymentAction, onMarkCheckedOut, walkIn, onCancel, onTechnicianChange, onStatusChange, onSave, onBookingCreated, bookingId, staffNames = ["Jenny", "Melika", "Nana", "Option 1", "Option 2"], mergeCandidates = [], mergedAppointments = [], mergedInto, onMergeAppointments, onUnmergeAppointment, onUnmergeAll }: ServiceEditorProps) {
   const guestCount = Math.max(1, initialServiceIds.length);
   const [activeGuest, setActiveGuest] = useState(0);
   const [serviceIds, setServiceIds] = useState(() => Array.from({ length: guestCount }, (_, index) => initialServiceIds[index] ?? []));
@@ -276,6 +277,19 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
       ));
     } catch (error) {
       setMergeError(error instanceof Error ? error.message : "Could not unmerge this appointment.");
+    } finally {
+      setMergeBusy(false);
+    }
+  }
+
+  async function unmergeBill() {
+    if (!onUnmergeAll || mergeBusy || checkedOut || mergedAppointments.length === 0) return;
+    setMergeBusy(true);
+    setMergeError("");
+    try {
+      await onUnmergeAll();
+    } catch (error) {
+      setMergeError(error instanceof Error ? error.message : "Could not unmerge this bill.");
     } finally {
       setMergeBusy(false);
     }
@@ -463,8 +477,9 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
     <div className="admin-drawer-services">
       {mergedInto && <div className="admin-merge-notice" role="status"><strong>Merged appointment</strong><span>This appointment is included in bill {mergedInto.slice(-8)} and cannot be checked out separately.</span></div>}
       {!mergedInto && mergedAppointments.length > 0 && <section className="admin-merge-summary" aria-labelledby="merged-appointments-title">
-        <div className="admin-merge-heading"><div><span className="admin-drawer-section-label">COMBINED BILL</span><h3 id="merged-appointments-title">Merged appointments</h3></div><span>{mergeGroupGuestCount} / {MAX_BILL_GUESTS} guests</span></div>
+        <div className="admin-merge-heading"><div><span className="admin-drawer-section-label">COMBINED BILL</span><h3 id="merged-appointments-title">Merged appointments</h3></div><span>{mergeGroupGuestCount} / {MAX_BILL_GUESTS} guests</span><button type="button" className="admin-merge-unmerge" onClick={() => void unmergeBill()} disabled={mergeBusy || checkedOut || !onUnmergeAll} aria-label="Unmerge all appointments from this bill">Unmerge bill</button></div>
         {mergedAppointments.map((appointment) => <div className="admin-merge-current-row" key={appointment.id}><span><strong>{appointment.customerName || "Guest"}</strong><small>{formatMergeTime(appointment.startAt)} · {appointment.technicians.join(", ") || "Unassigned"}</small></span><b>${appointment.subtotal.toFixed(2)}</b><button type="button" className="admin-merge-unmerge" onClick={() => void unmergeAppointment(appointment.id)} disabled={mergeBusy || checkedOut}>Unmerge</button></div>)}
+        {mergeError && <p className="admin-form-error" role="alert">{mergeError}</p>}
         {checkedOut && <p className="admin-merge-locked">Paid bills cannot be unmerged.</p>}
       </section>}
       {mergeSelectorOpen && !mergedInto && <section ref={mergeSelectorRef} className="admin-merge-selector" aria-labelledby="merge-selector-title">
