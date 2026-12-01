@@ -36,7 +36,21 @@ async function squareRequest<T>(path: string, method: "GET" | "POST" | "PUT" = "
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const detail = Array.isArray(result?.errors) ? result.errors.map((entry: { detail?: string }) => entry.detail).filter(Boolean).join("; ") : "";
+    const apiErrors: Array<{ category?: string; code?: string; field?: string; detail?: string }> = Array.isArray(result?.errors) ? result.errors.map((entry: {
+      category?: unknown;
+      code?: unknown;
+      detail?: unknown;
+      field?: unknown;
+    }) => ({
+      category: typeof entry.category === "string" ? entry.category : undefined,
+      code: typeof entry.code === "string" ? entry.code : undefined,
+      field: typeof entry.field === "string" ? entry.field : undefined,
+      detail: typeof entry.detail === "string" ? entry.detail : undefined,
+    })).filter((entry: { category?: string; code?: string; field?: string; detail?: string }) => Object.values(entry).some(Boolean)) : [];
+    const detail = apiErrors.map((entry) => [entry.code, entry.category, entry.field, entry.detail].filter(Boolean).join(" ")).join("; ");
+    if (method === "POST" && path === "/orders") {
+      console.error("[square-merge] Square rejected merged order creation:", JSON.stringify({ status: response.status, errors: apiErrors }));
+    }
     throw new SquareOrderError(detail || `Square returned HTTP ${response.status}.`, response.status);
   }
   return result as T;
