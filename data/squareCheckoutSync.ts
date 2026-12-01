@@ -3,6 +3,7 @@ import { and, eq, gte, inArray } from "drizzle-orm";
 import { calculateBill, taxCents } from "@/data/billing";
 import { REPORT_USER_ID, reportsDb, serviceRevenueReports } from "@/data/reports-db";
 import { SQUARE_API_VERSION } from "@/data/squareConfig";
+import { SQUARE_ADDON_VARIATION_LINK_PREFIX } from "@/data/squareServiceMap";
 import type { SquarePaymentSummary } from "@/data/squarePayment";
 import { getStaffRoster } from "@/data/squareStaff";
 import { getServiceVariationLinks } from "@/data/squareVariations";
@@ -27,6 +28,7 @@ export type ReconciledCheckout = { bookingId: string; serviceIds: string[][]; ad
 type VariationRef = { serviceId: string; addOnKey?: ServiceAddOnKey; priceCents?: number };
 export type VariationIndex = {
   byVariationId: Map<string, VariationRef>;
+  byAddonVariationId: Map<string, ServiceAddOnKey>;
   byModifierId: Map<string, { name: string; priceCents?: number }>;
   linkedServiceIds: Set<string>;
 };
@@ -126,9 +128,13 @@ export function parseSellerNoteServices(note: string | undefined): ServiceSelect
 }
 
 export async function loadVariationIndex(): Promise<VariationIndex> {
-  const index: VariationIndex = { byVariationId: new Map(), byModifierId: new Map(), linkedServiceIds: new Set() };
+  const index: VariationIndex = { byVariationId: new Map(), byAddonVariationId: new Map(), byModifierId: new Map(), linkedServiceIds: new Set() };
   try {
     for (const [key, variation] of await getServiceVariationLinks()) {
+      if (key.startsWith(SQUARE_ADDON_VARIATION_LINK_PREFIX)) {
+        index.byAddonVariationId.set(variation.variationId, key.slice(SQUARE_ADDON_VARIATION_LINK_PREFIX.length) as ServiceAddOnKey);
+        continue;
+      }
       const [serviceId, addOnKey] = key.split(":");
       if (!serviceById.has(serviceId) || index.byVariationId.has(variation.variationId)) continue;
       const price = typeof variation.priceCents === "number" ? { priceCents: variation.priceCents } : {};
@@ -176,7 +182,7 @@ function matchServiceByName(labels: string[], priceCents?: number): VariationRef
 
 /** Adds unlinked Square variations and modifiers by matching catalog names and prices to the internal service map. */
 export async function extendVariationIndex(index: VariationIndex, variationIds: Iterable<string>) {
-  const unknown = Array.from(new Set(variationIds)).filter((id) => id && !index.byVariationId.has(id) && !index.byModifierId.has(id));
+  const unknown = Array.from(new Set(variationIds)).filter((id) => id && !index.byVariationId.has(id) && !index.byAddonVariationId.has(id) && !index.byModifierId.has(id));
   try {
     for (let start = 0; start < unknown.length; start += 100) {
       const result = await squareRequest<{ objects?: CatalogObject[]; related_objects?: CatalogObject[] }>("/catalog/batch-retrieve", {
@@ -236,18 +242,33 @@ function sameSelection(left: ServiceSelection, right: ServiceSelection) {
 export function resolveBookingSelection(booking: SyncBooking, index: VariationIndex): ServiceSelection {
   const note = parseSellerNoteServices(booking.seller_note);
   if (booking.seller_note?.includes(NO_SERVICE_MARKER)) return note;
-  const live = selectionFromVariationIds((booking.appointment_segments ?? []).flatMap((segment) => segment.service_variation_id ? [segment.service_variation_id] : []), index);
+  const segmentIds = (booking.appointment_segments ?? []).flatMap((segment) => segment.service_variation_id ? [segment.service_variation_id] : []);
+  const selectedAddOnKeys = new Set(Object.values(note.addOns));
+  const selectedAddOnVariationIds = new Set(Array.from(index.byAddonVariationId)
+    .filter(([, addOnKey]) => selectedAddOnKeys.has(addOnKey))
+    .map(([variationId]) => variationId));
+  const keptCounts = new Map<string, number>();
+  const filteredSegmentIds = segmentIds.filter((variationId) => {
+    if (!selectedAddOnVariationIds.has(variationId)) return true;
+    const ref = index.byVariationId.get(variationId);
+    const keepCount = ref && !ref.addOnKey
+      ? note.serviceIds.filter((serviceId) => serviceId === ref.serviceId).length
+      : 0;
+    const kept = keptCounts.get(variationId) ?? 0;
+    if (kept >= keepCount) return false;
+    keptCounts.set(variationId, kept + 1);
+    return true;
+  });
+  const live = selectionFromVariationIds(filteredSegmentIds, index);
   if (!live) return note;
   if (note.serviceIds.length === 0) return live;
 
-  // A surcharge can appear as its own Square service segment when the catalog has not linked its
-  // SKU yet. The seller note is written by booking creation and disambiguates that $5 calcium item
-  // from an unrelated standalone treatment: keep the booked manicure and fold the segment back
-  // into its selected add-on instead of reporting a second service.
+  // Older calcium catalog links can resolve to the standalone treatment service rather than the
+  // add-on alias. The seller note identifies that segment as an add-on, not a second charge.
   const calciumServiceId = "treatment-extra-calcium-strong-gel";
   const calciumAddOnService = note.serviceIds.find((serviceId) => {
     const service = serviceById.get(serviceId);
-    return service?.addOn?.key === "extra-calcium-gel" && note.addOns[serviceId] === "extra-calcium-gel";
+    return serviceId !== calciumServiceId && service?.addOn?.key === "extra-calcium-gel" && note.addOns[serviceId] === "extra-calcium-gel";
   });
   if (calciumAddOnService && live.serviceIds.length > note.serviceIds.length && live.serviceIds.includes(calciumServiceId)) {
     live.serviceIds = live.serviceIds.filter((serviceId) => serviceId !== calciumServiceId);

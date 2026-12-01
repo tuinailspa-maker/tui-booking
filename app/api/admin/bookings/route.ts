@@ -163,7 +163,7 @@ export async function GET(request: Request) {
     const variationNames = new Map<string, { name: string; priceCents?: number }>();
     const hasUnparsedCatalogServices = squareBookings.some((booking) =>
       !booking.seller_note?.includes(NO_SERVICE_MARKER) && booking.appointment_segments?.some((segment) =>
-        segment.service_variation_id && !variationIndex.byVariationId.has(segment.service_variation_id),
+        segment.service_variation_id && !variationIndex.byVariationId.has(segment.service_variation_id) && !variationIndex.byAddonVariationId.has(segment.service_variation_id),
       ),
     );
     if (hasUnparsedCatalogServices) {
@@ -194,7 +194,7 @@ export async function GET(request: Request) {
         .filter((name): name is string => Boolean(name))));
       const parsed = resolvedSelections.get(booking.id) ?? { serviceIds: [], addOns: {} };
       const segmentSelections = booking.seller_note?.includes(NO_SERVICE_MARKER) ? [] : segments.flatMap((segment) =>
-        segment.service_variation_id && !variationIndex.byVariationId.has(segment.service_variation_id)
+        segment.service_variation_id && !variationIndex.byVariationId.has(segment.service_variation_id) && !variationIndex.byAddonVariationId.has(segment.service_variation_id)
           ? [parseCatalogVariation(
             variationNames.get(segment.service_variation_id)?.name ?? "",
             variationNames.get(segment.service_variation_id)?.priceCents,

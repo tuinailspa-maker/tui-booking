@@ -86,6 +86,8 @@ export function squareSurchargeSkuFor(serviceId: string, addOnKey: string) {
 }
 
 export const surchargeLinkKey = (serviceId: string, addOnKey: string) => `${serviceId}:${addOnKey}`;
+export const SQUARE_ADDON_VARIATION_LINK_PREFIX = "@addon:";
+export const squareAddonVariationLinkKey = (addOnKey: string) => `${SQUARE_ADDON_VARIATION_LINK_PREFIX}${addOnKey}`;
 
 /**
  * The reconciled map wins whenever its variation still exists, because SKU tags on Square can be
