@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { and, asc, eq } from "drizzle-orm";
 import { isVerifiedOwner } from "@/data/teamAccess";
 import { REPORT_USER_ID, reportsDb, serviceRevenueReports } from "@/data/reports-db";
+import { getAppointmentMergeContext, matchesMergedBookingIds } from "@/data/appointmentMerges";
 import { bumpSquareSyncVersion } from "@/data/squareSync";
 import { torontoDate, walkInBookingId } from "@/data/squareCheckoutSync";
 import { normalizeReportServices, type ReportModifier, type ReportServiceLine } from "@/data/reportServices";
@@ -104,6 +105,11 @@ export async function PUT(request: Request) {
   if (squareOrderId && !ORDER_ID_PATTERN.test(squareOrderId)) return NextResponse.json({ error: "Square order ID can only contain letters, numbers, - and _." }, { status: 400, headers: NO_STORE });
 
   try {
+    const mergeContext = await getAppointmentMergeContext(bookingId);
+    if (mergeContext?.role === "secondary") return NextResponse.json({ error: "This appointment is merged into another bill." }, { status: 409, headers: NO_STORE });
+    if (status === "paid" && mergeContext?.role === "primary" && (!guests || guests.length !== mergeContext.guestCount || !matchesMergedBookingIds(mergeContext.secondaryBookingIds, body.mergedBookingIds))) {
+      return NextResponse.json({ error: "This bill now includes merged appointments. Refresh and try again." }, { status: 409, headers: NO_STORE });
+    }
     const scope = and(eq(serviceRevenueReports.userId, REPORT_USER_ID), eq(serviceRevenueReports.bookingId, bookingId));
     if (status === "unpaid") {
       await reportsDb.delete(serviceRevenueReports).where(scope);

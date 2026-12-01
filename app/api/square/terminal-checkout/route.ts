@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { isVerifiedOwner } from "@/data/teamAccess";
 import { NextResponse } from "next/server";
-import { calculateBill, parseBillInput, type BillInput, type BillTotals } from "@/data/billing";
+import { calculateBill, MAX_BILL_GUESTS, parseBillInput, type BillInput, type BillTotals } from "@/data/billing";
 import { SQUARE_API_VERSION } from "@/data/squareConfig";
+import { getAppointmentMergeContext } from "@/data/appointmentMerges";
 import { assertSquareOrderMatchesBill, buildSquareOrder, loadLiveVariations } from "@/data/squareOrder";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -59,6 +60,7 @@ type TerminalCheckoutInput = {
   customerPhone: string;
   bill: BillInput;
   idempotencyKey: string;
+  technicians: string[];
 };
 
 type Validation<T> = { value: T } | { error: string };
@@ -67,15 +69,32 @@ function validateCheckoutInput(body: Record<string, unknown>, requireIdempotency
   const bookingId = typeof body.bookingId === "string" ? body.bookingId.trim().slice(0, 100) : "";
   const customerName = typeof body.customerName === "string" ? body.customerName.trim().slice(0, 100) : "";
   const customerPhone = typeof body.customerPhone === "string" ? body.customerPhone.trim().slice(0, 30) : "";
+  const rawTechnicians = body.technicians;
+  const technicians = rawTechnicians === undefined ? [] : Array.isArray(rawTechnicians) && rawTechnicians.length <= MAX_BILL_GUESTS && rawTechnicians.every((value) => typeof value === "string")
+    ? rawTechnicians.map((value: string) => value.trim().slice(0, 60))
+    : null;
+  if (!technicians) return { error: "Invalid technician assignments." };
   const providedKey = typeof body.idempotencyKey === "string" && UUID_PATTERN.test(body.idempotencyKey) ? body.idempotencyKey : "";
   const idempotencyKey = providedKey || (requireIdempotencyKey ? "" : crypto.randomUUID());
   if (requireIdempotencyKey && (!bookingId || !idempotencyKey)) return { error: "Provide a valid booking and checkout request ID." };
   const parsed = parseBillInput(body);
   if ("error" in parsed) return parsed;
-  return { value: { bookingId, customerName, customerPhone, bill: parsed.value, idempotencyKey } };
+  if (technicians.length > parsed.value.selections.length) return { error: "Technician assignments do not match the bill." };
+  return { value: { bookingId, customerName, customerPhone, bill: parsed.value, idempotencyKey, technicians } };
 }
 
 /** Recomputes the bill server-side from the internal price list; client totals are never trusted. */
+async function assertMergedBillIsComplete(input: TerminalCheckoutInput) {
+  let merge;
+  try { merge = await getAppointmentMergeContext(input.bookingId); }
+  catch { throw new SquareError("Could not verify this bill. Refresh and try again.", 503); }
+  if (merge?.role === "secondary") throw new SquareError("This appointment is merged into another bill.", 409);
+  if (merge?.role === "primary" && input.bill.selections.length !== merge.guestCount) {
+    throw new SquareError("This bill now includes merged appointments. Refresh the appointment and try again.", 409);
+  }
+  return merge?.role === "primary";
+}
+
 function serverBill(input: TerminalCheckoutInput) {
   const bill = calculateBill(input.bill);
   if (bill.grandTotalCents <= 0) throw new SquareError("The checkout total must be greater than $0.00.", 400);
@@ -182,6 +201,7 @@ async function createItemizedOrder(input: TerminalCheckoutInput, bill: BillTotal
         referenceId: input.bookingId.slice(-40),
         includeTipAsServiceCharge: false,
         metadata: { ...(input.customerName ? { customer_name: input.customerName } : {}), ...(input.customerPhone ? { customer_phone: input.customerPhone } : {}) },
+        technicians: input.technicians,
       }),
     }),
   });
@@ -194,11 +214,13 @@ async function createItemizedOrder(input: TerminalCheckoutInput, bill: BillTotal
 
 async function createTerminalCheckout(input: TerminalCheckoutInput) {
   const locationId = process.env.SQUARE_LOCATION_ID!;
+  const isMergedBill = await assertMergedBillIsComplete(input);
   const bill = serverBill(input);
   const device = await resolveTerminalDevice(locationId);
 
   // Attach the catalog-linked order only when Square's TPS/TVQ math matches the internal bill to the cent; otherwise charge the bill total directly.
   const orderId = await createItemizedOrder(input, bill, locationId).catch((error) => {
+    if (isMergedBill) throw new SquareError("Square could not create the combined itemized order. Payment was not sent.", 502);
     console.error("[square-terminal] Itemized order creation failed; charging bill total without order.", error instanceof Error ? error.message : error);
     return null;
   });
@@ -227,6 +249,7 @@ async function createPaymentLink(body: Record<string, unknown>, origin: string) 
   const validated = validateCheckoutInput(body, false);
   if ("error" in validated) throw new SquareError(validated.error, 400);
   const input = validated.value;
+  await assertMergedBillIsComplete(input);
   const bill = serverBill(input);
   const result = await squareRequest("/online-checkout/payment-links", {
     method: "POST",
@@ -280,7 +303,7 @@ export async function POST(request: Request) {
   } catch (error) {
     if (error instanceof NoTerminalError) return jsonError(error.message, 409, { code: "NO_TERMINAL_DEVICE", pairingCode: error.pairingCode, fallbackAvailable: true });
     const message = error instanceof Error ? error.message : "Unable to reach Square.";
-    const status = error instanceof SquareError && error.status === 400 ? 400 : 502;
+    const status = error instanceof SquareError && [400, 409, 503].includes(error.status) ? error.status : 502;
     return jsonError(message, status, { fallbackAvailable: body.action !== "payment-link" });
   }
 }

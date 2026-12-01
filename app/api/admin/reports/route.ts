@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { and, asc, eq, gte, lte } from "drizzle-orm";
 import { isVerifiedOwner, verifyAdminSession } from "@/data/teamAccess";
 import { REPORT_USER_ID, reportsDb, serviceRevenueReports } from "@/data/reports-db";
+import { getAppointmentMergeContext, matchesMergedBookingIds } from "@/data/appointmentMerges";
 import { ADMIN_LOCATION_ID } from "@/data/squareCheckoutSync";
 import { getStaffRoster } from "@/data/squareStaff";
 import { normalizeReportServices, type ReportModifier, type ReportServiceLine } from "@/data/reportServices";
@@ -100,6 +101,13 @@ export async function POST(request: Request) {
   const discountAmount = entry.discountAmount ?? 0;
   if (typeof discountAmount !== "number" || !Number.isFinite(discountAmount) || discountAmount < 0 || discountAmount > 100000) {
     return NextResponse.json({ error: "Invalid discount amount." }, { status: 400 });
+  }
+  let mergeContext;
+  try { mergeContext = await getAppointmentMergeContext(bookingId); }
+  catch { return NextResponse.json({ error: "Could not verify merged bill status. Refresh and try again." }, { status: 503 }); }
+  if (mergeContext?.role === "secondary") return NextResponse.json({ error: "This appointment is merged into another bill." }, { status: 409 });
+  if (mergeContext?.role === "primary" && ((guestIndex as number) >= mergeContext.guestCount || !matchesMergedBookingIds(mergeContext.secondaryBookingIds, payload.mergedBookingIds))) {
+    return NextResponse.json({ error: "This bill now includes merged appointments. Refresh the appointment and try again." }, { status: 409 });
   }
   const appointmentAtInput = typeof payload.appointmentAt === "string" ? new Date(payload.appointmentAt) : null;
   const appointmentAt = appointmentAtInput && !Number.isNaN(appointmentAtInput.getTime()) ? appointmentAtInput : null;

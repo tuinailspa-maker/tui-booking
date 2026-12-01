@@ -1,6 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import { date, index, integer, jsonb, numeric, pgTable, text, timestamp, unique } from "drizzle-orm/pg-core";
+import { check, date, index, integer, jsonb, numeric, pgTable, text, timestamp, unique } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 import type { ReportServiceLine } from "@/data/reportServices";
 
 export const REPORT_USER_ID = "tui-admin";
@@ -33,6 +34,21 @@ export const serviceRevenueReports = pgTable("service_revenue_reports", {
   index("service_revenue_reports_user_date_idx").on(table.userId, table.businessDate),
 ]);
 
+export const appointmentBillMerges = pgTable("appointment_bill_merges", {
+  id: text("id").primaryKey(),
+  userId: text("userId").notNull(),
+  primaryBookingId: text("primary_booking_id").notNull(),
+  secondaryBookingId: text("secondary_booking_id").notNull(),
+  primaryGuestCount: integer("primary_guest_count").notNull().default(1),
+  secondaryGuestCount: integer("secondary_guest_count").notNull().default(1),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, (table) => [
+  unique("appointment_bill_merges_user_secondary_key").on(table.userId, table.secondaryBookingId),
+  unique("appointment_bill_merges_user_pair_key").on(table.userId, table.primaryBookingId, table.secondaryBookingId),
+  index("appointment_bill_merges_user_primary_idx").on(table.userId, table.primaryBookingId),
+  check("appointment_bill_merges_not_self", sql`${table.primaryBookingId} <> ${table.secondaryBookingId}`),
+]);
+
 export const adminTeamAccess = pgTable("admin_team_access", {
   id: text("id").primaryKey(),
   userId: text("userId").notNull(),
@@ -45,4 +61,4 @@ export const adminTeamAccess = pgTable("admin_team_access", {
   unique("admin_team_access_user_name_key").on(table.userId, table.name),
 ]);
 
-export const reportsDb = drizzle(pool, { schema: { serviceRevenueReports, adminTeamAccess } });
+export const reportsDb = drizzle(pool, { schema: { serviceRevenueReports, appointmentBillMerges, adminTeamAccess } });
