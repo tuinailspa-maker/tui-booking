@@ -7,6 +7,7 @@ import type { SquarePaymentSummary } from "@/data/squarePayment";
 import { getStaffRoster } from "@/data/squareStaff";
 import { getServiceVariationLinks } from "@/data/squareVariations";
 import { allServices, serviceById, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
+import { normalizeReportServices, type ReportModifier, type ReportServiceLine } from "@/data/reportServices";
 import { BUSINESS_TIME_ZONE } from "@/data/staffSchedule";
 
 export const ADMIN_LOCATION_ID = "R73A64VPAR34X";
@@ -379,10 +380,13 @@ function resolveOrderItemRef(item: NonNullable<SquareOrder["line_items"]>[number
   const labels = [item.variation_name ?? "", item.name ?? ""];
   const itemName = normalizeName(labels.join(" "));
   const itemPriceCents = item.base_price_money?.amount;
+  const itemGuest = item.note?.match(/\bGuest\s+(\d+)\b/i)?.[1];
 
   if (order && itemName) {
     for (const candidate of order.line_items ?? []) {
-      if (candidate === item || (item.note && candidate.note && candidate.note !== item.note)) continue;
+      const candidateGuest = candidate.note?.match(/\bGuest\s+(\d+)\b/i)?.[1];
+      const notesBelongToDifferentGuests = itemGuest && candidateGuest ? itemGuest !== candidateGuest : item.note && candidate.note && candidate.note !== item.note;
+      if (candidate === item || notesBelongToDifferentGuests) continue;
       const parentRef = candidate.catalog_object_id ? index.byVariationId.get(candidate.catalog_object_id) : undefined;
       const resolvedParent = parentRef ?? matchServiceByName([candidate.variation_name ?? "", candidate.name ?? ""], candidate.base_price_money?.amount);
       if (!resolvedParent || resolvedParent.addOnKey) continue;
@@ -444,9 +448,6 @@ function selectionFromOrderItems(order: SquareOrder, index: VariationIndex, gues
   return serviceIds.length ? { serviceIds, addOns } : null;
 }
 
-type ReportModifier = { name: string; amount: number };
-type ReportServiceLine = { name: string; amount: number; modifiers?: ReportModifier[] };
-
 function orderReportServices(order: SquareOrder, index: VariationIndex, guestIndex?: number, requireGuestNotes = false): ReportServiceLine[] {
   const allItems = order.line_items ?? [];
   const hasGuestNotes = allItems.some((item) => /\bGuest\s+\d+\b/i.test(item.note ?? ""));
@@ -454,6 +455,7 @@ function orderReportServices(order: SquareOrder, index: VariationIndex, guestInd
     ? allItems.filter((item) => Number(item.note?.match(/\bGuest\s+(\d+)\b/i)?.[1]) === guestIndex + 1)
     : guestIndex !== undefined && requireGuestNotes && !hasGuestNotes ? [] : allItems;
   const services: ReportServiceLine[] = [];
+  const provisionalParents = new Set<ReportServiceLine>();
 
   for (const item of items) {
     const ref = resolveOrderItemRef(item, index, order);
@@ -478,24 +480,45 @@ function orderReportServices(order: SquareOrder, index: VariationIndex, guestInd
       const modifierCents = typeof modifier.total_price_money?.amount === "number"
         ? modifier.total_price_money.amount
         : (typeof modifier.base_price_money?.amount === "number" ? modifier.base_price_money.amount : catalogModifier?.priceCents ?? 0) * modifierQuantity;
-      return { name: modifier.name || catalogModifier?.name || "Square modifier", amount: modifierCents / 100 };
+      const addOnKey = service ? matchingAddOn(service.id, modifier, index) : undefined;
+      const addOn = addOnKey ? service?.addOn : undefined;
+      return {
+        name: addOn?.nameEn ?? (modifier.name || catalogModifier?.name || "Square modifier"),
+        amount: modifierCents / 100,
+        ...(addOn ? { durationMinutes: addOn.durationMinutes } : {}),
+      };
     });
 
     if (ref?.addOnKey && service?.addOn) {
       const parent = services.find((line) => line.name === serviceDisplayNameWithAddOn(service, "en"));
-      const addOn = { name: service.addOn.nameEn, amount };
+      const addOn = { name: service.addOn.nameEn, amount, durationMinutes: service.addOn.durationMinutes };
       if (parent) parent.modifiers = [...(parent.modifiers ?? []), addOn, ...modifiers];
-      else services.push({ name: serviceDisplayNameWithAddOn(service, "en"), amount: service.priceCad, modifiers: [addOn, ...modifiers] });
+      else {
+        const provisionalParent: ReportServiceLine = { name: serviceDisplayNameWithAddOn(service, "en"), amount: service.priceCad, durationMinutes: service.durationMinutes, modifiers: [addOn, ...modifiers] };
+        services.push(provisionalParent);
+        provisionalParents.add(provisionalParent);
+      }
       continue;
     }
 
+    if (service) {
+      const provisionalParent = services.find((line) => provisionalParents.has(line) && line.name === serviceDisplayNameWithAddOn(service, "en"));
+      if (provisionalParent) {
+        provisionalParent.amount = amount;
+        provisionalParent.durationMinutes = service.durationMinutes;
+        provisionalParent.modifiers = [...(provisionalParent.modifiers ?? []), ...modifiers];
+        provisionalParents.delete(provisionalParent);
+        continue;
+      }
+    }
     services.push({
       name: service ? serviceDisplayNameWithAddOn(service, "en") : [item.name, item.variation_name].filter(Boolean).join(" · ") || "Square sale",
       amount,
+      ...(service ? { durationMinutes: service.durationMinutes } : {}),
       ...(modifiers.length ? { modifiers } : {}),
     });
   }
-  return services;
+  return normalizeReportServices(services);
 }
 
 /** Pass the summed payment tip_money when known; it is Square's exact tip for the sale. */
@@ -748,7 +771,8 @@ export async function reconcileSquareCheckouts(
         return {
           name: service ? serviceDisplayNameWithAddOn(service, "en") : line.nameEn,
           amount: line.basePriceCents / 100,
-          ...(line.addOnPriceCents > 0 ? { modifiers: [{ name: line.addOnNameEn ?? "Add-on", amount: line.addOnPriceCents / 100 }] } : {}),
+          ...(service ? { durationMinutes: service.durationMinutes } : {}),
+          ...(line.addOnPriceCents > 0 ? { modifiers: [{ name: line.addOnNameEn ?? "Add-on", amount: line.addOnPriceCents / 100, ...(service?.addOn ? { durationMinutes: service.addOn.durationMinutes } : {}) }] } : {}),
         };
       });
       const services = orderServicesByGuest[guestIndex] ?? [];

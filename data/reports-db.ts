@@ -1,6 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { date, index, integer, jsonb, numeric, pgTable, text, timestamp, unique } from "drizzle-orm/pg-core";
+import type { ReportServiceLine } from "@/data/reportServices";
 
 export const REPORT_USER_ID = "tui-admin";
 
@@ -17,7 +18,7 @@ export const serviceRevenueReports = pgTable("service_revenue_reports", {
   businessDate: date("business_date").notNull(),
   guestName: text("guest_name").notNull(),
   technician: text("technician").notNull(),
-  services: jsonb("services").notNull().$type<Array<{ name: string; amount: number; modifiers?: Array<{ name: string; amount: number }> }>>(),
+  services: jsonb("services").notNull().$type<ReportServiceLine[]>(),
   serviceSubtotal: numeric("service_subtotal", { precision: 10, scale: 2 }).notNull(),
   tipAmount: numeric("tip_amount", { precision: 10, scale: 2 }).notNull().default("0"),
   paymentMethod: text("payment_method").notNull(),

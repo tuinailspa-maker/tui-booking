@@ -3,7 +3,7 @@
 import { useState } from "react";
 import useSWR from "swr";
 import { calculateBill } from "@/data/billing";
-import type { ServiceAddOnKey } from "@/data/serviceTree";
+import { serviceById, type ServiceAddOnKey } from "@/data/serviceTree";
 import styles from "./payment-override-dialog.module.css";
 
 type PaymentRecord = { guestIndex: number; guestName: string; technician: string; serviceSubtotal: string; tipAmount: string; paymentMethod: string; squareOrderId: string | null };
@@ -37,10 +37,12 @@ function draftGuests(target: PaymentOverrideTarget) {
     technician: target.technicians?.[guestIndex] || "Unassigned",
     services: lines.map((line) => {
       const modifierAmount = line.addOnPriceCents > 0 && line.priceCents >= line.addOnPriceCents ? line.addOnPriceCents : 0;
+      const service = serviceById.get(line.serviceId);
       return {
         name: line.nameEn,
         amount: (line.priceCents - modifierAmount) / 100,
-        ...(modifierAmount > 0 && line.addOnNameEn ? { modifiers: [{ name: line.addOnNameEn, amount: modifierAmount / 100 }] } : {}),
+        ...(service ? { durationMinutes: service.durationMinutes } : {}),
+        ...(modifierAmount > 0 && line.addOnNameEn ? { modifiers: [{ name: line.addOnNameEn, amount: modifierAmount / 100, ...(service?.addOn ? { durationMinutes: service.addOn.durationMinutes } : {}) }] } : {}),
       };
     }),
     serviceSubtotal: (bill.guestSubtotalCents[guestIndex] ?? 0) / 100,

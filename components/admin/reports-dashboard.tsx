@@ -13,7 +13,7 @@ type ReportRecord = {
   businessDate: string;
   guestName: string;
   technician: string;
-  services: Array<{ name: string; amount: number; modifiers?: Array<{ name: string; amount: number }> }>;
+  services: Array<{ name: string; amount: number; durationMinutes?: number; modifiers?: Array<{ name: string; amount: number; durationMinutes?: number }> }>;
   serviceSubtotal: string;
   tipAmount: string;
   paymentMethod: "Card" | "Cash";
@@ -57,8 +57,8 @@ function serviceTax(subtotal: number, rate: number) {
 }
 function describeServices(services: ReportRecord["services"]) {
   return services.map((service) => [
-    `${service.name} ${money(Number(service.amount) || 0)}`,
-    ...(service.modifiers ?? []).map((modifier) => `  - ${modifier.name} ${money(Number(modifier.amount) || 0)}`),
+    `${service.name}${service.durationMinutes !== undefined ? ` (${service.durationMinutes} min)` : ""} ${money(Number(service.amount) || 0)}`,
+    ...(service.modifiers ?? []).map((modifier) => `  - ${modifier.name}${modifier.durationMinutes !== undefined ? ` (${modifier.durationMinutes} min)` : ""} ${money(Number(modifier.amount) || 0)}`),
   ].join("\n")).join("\n");
 }
 function printOptionSlip(records: ReportRecord[], technician: string) {
@@ -69,8 +69,8 @@ function printOptionSlip(records: ReportRecord[], technician: string) {
   const tips = records.reduce((sum, record) => sum + Number(record.tipAmount), 0);
   const lines = records.map((record) => {
     const itemLines = record.services.flatMap((service) => [
-      `<div class="service-line"><span>${escapeHtml(service.name)}</span><b>${money(Number(service.amount) || 0)}</b></div>`,
-      ...(service.modifiers ?? []).map((modifier) => `<div class="service-modifier"><span>↳ ${escapeHtml(modifier.name)}</span><b>${money(Number(modifier.amount) || 0)}</b></div>`),
+      `<div class="service-line"><span>${escapeHtml(service.name)}${service.durationMinutes !== undefined ? ` · ${service.durationMinutes} min` : ""}</span><b>${money(Number(service.amount) || 0)}</b></div>`,
+      ...(service.modifiers ?? []).map((modifier) => `<div class="service-modifier"><span>↳ ${escapeHtml(modifier.name)}${modifier.durationMinutes !== undefined ? ` · ${modifier.durationMinutes} min` : ""}</span><b>${money(Number(modifier.amount) || 0)}</b></div>`),
     ]).join("");
     const subtotal = Number(record.serviceSubtotal);
     return `<article><small>${escapeHtml(new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "short", timeZone: "America/Toronto" }).format(new Date(record.transactedAt)))}</small><strong>${escapeHtml(record.guestName)}</strong><div class="items">${itemLines || `<div class="service-line"><span>Service</span><b>${money(subtotal)}</b></div>`}</div><div><span>Subtotal</span><b>${money(subtotal)}</b></div><div><span>TPS (5%)</span><b>${money(serviceTax(subtotal, 0.05))}</b></div><div><span>TVQ (9.975%)</span><b>${money(serviceTax(subtotal, 0.09975))}</b></div><div><span>Tip · ${escapeHtml(record.paymentMethod)}</span><b>${money(Number(record.tipAmount))}</b></div></article>`;
@@ -204,7 +204,7 @@ export function ReportsDashboard() {
     </div>
     <div className="reports-table-heading"><div><h3>{technicianFilter ? `${technicianFilter} transactions` : "All transactions"}</h3><span>{visibleRecords.length} guest {visibleRecords.length === 1 ? "record" : "records"}</span></div><button type="button" className="reports-clear-filter" onClick={() => setTechnicianFilter(null)} disabled={!technicianFilter}>Clear technician filter</button></div>
     <div className="reports-table-wrap"><table className="reports-table"><thead><tr><th>Date / time</th><th>Guest</th><th>Technician</th><th>Services</th><th>Service sales</th><th>Tip</th><th>Payment</th><th>Square order</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>
-      {visibleRecords.map((record) => <tr key={record.id}><td>{new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "short", timeZone: "America/Toronto" }).format(new Date(record.transactedAt))}</td><td>{record.guestName}<small>{record.bookingId}</small></td><td>{record.technician}</td><td><div className={styles.serviceLines}>{record.services.length ? record.services.map((service, serviceIndex) => <div className={styles.serviceLine} key={`${service.name}-${serviceIndex}`}><span>{service.name}<small>{money(Number(service.amount) || 0)}</small>{service.modifiers?.map((modifier, modifierIndex) => <small className={styles.serviceModifier} key={`${modifier.name}-${modifierIndex}`}>↳ {modifier.name} · {money(Number(modifier.amount) || 0)}</small>)}</span></div>) : "—"}</div></td><td>{money(Number(record.serviceSubtotal))}</td><td>{money(Number(record.tipAmount))}{record.squareTipAmount !== null && <small>Square synced</small>}</td><td><span className={`reports-payment is-${record.paymentMethod.toLowerCase()}`}>{record.paymentMethod}</span></td><td>{record.squareOrderId ?? "—"}</td><td><button type="button" className={styles.editPayment} onClick={() => setPaymentTarget({ bookingId: record.bookingId, title: record.guestName, startAt: record.transactedAt })} aria-label={`Edit payment for ${record.guestName}`}>Edit</button></td></tr>)}
+      {visibleRecords.map((record) => <tr key={record.id}><td>{new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "short", timeZone: "America/Toronto" }).format(new Date(record.transactedAt))}</td><td>{record.guestName}<small>{record.bookingId}</small></td><td>{record.technician}</td><td><div className={styles.serviceLines}>{record.services.length ? record.services.map((service, serviceIndex) => <div className={styles.serviceLine} key={`${service.name}-${serviceIndex}`}><span>{service.name}<small>{service.durationMinutes !== undefined ? `${service.durationMinutes} min · ` : ""}{money(Number(service.amount) || 0)}</small>{service.modifiers?.map((modifier, modifierIndex) => <small className={styles.serviceModifier} key={`${modifier.name}-${modifierIndex}`}>↳ {modifier.name}{modifier.durationMinutes !== undefined ? ` · ${modifier.durationMinutes} min` : ""} · {money(Number(modifier.amount) || 0)}</small>)}</span></div>) : "—"}</div></td><td>{money(Number(record.serviceSubtotal))}</td><td>{money(Number(record.tipAmount))}{record.squareTipAmount !== null && <small>Square synced</small>}</td><td><span className={`reports-payment is-${record.paymentMethod.toLowerCase()}`}>{record.paymentMethod}</span></td><td>{record.squareOrderId ?? "—"}</td><td><button type="button" className={styles.editPayment} onClick={() => setPaymentTarget({ bookingId: record.bookingId, title: record.guestName, startAt: record.transactedAt })} aria-label={`Edit payment for ${record.guestName}`}>Edit</button></td></tr>)}
       {visibleRecords.length === 0 && <tr><td className="reports-empty" colSpan={9}>{reports.isLoading ? "Loading transactions…" : "No checkout transactions in this date range yet."}</td></tr>}
     </tbody></table></div>
     <p className="reports-payroll-note">Estimated turns = pre-tax service sales ÷ $15. Square tip sync refreshes recorded tips for matching orders; payment method remains the staff selection made at checkout.</p>
