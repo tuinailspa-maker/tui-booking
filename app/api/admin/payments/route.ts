@@ -5,13 +5,13 @@ import { isVerifiedOwner } from "@/data/teamAccess";
 import { REPORT_USER_ID, reportsDb, serviceRevenueReports } from "@/data/reports-db";
 import { bumpSquareSyncVersion } from "@/data/squareSync";
 import { torontoDate, walkInBookingId } from "@/data/squareCheckoutSync";
+import { normalizeReportServices, type ReportModifier, type ReportServiceLine } from "@/data/reportServices";
 
 const NO_STORE = { "Cache-Control": "no-store" };
 const MAX_CENTS = 10_000_000;
 const ORDER_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
-type ReportService = { name: string; amount: number; modifiers?: { name: string; amount: number }[] };
-type GuestInput = { guestIndex: number; guestName: string; technician: string; services: ReportService[]; serviceSubtotal: number };
+type GuestInput = { guestIndex: number; guestName: string; technician: string; services: ReportServiceLine[]; serviceSubtotal: number };
 
 const forbidden = () => NextResponse.json({ error: "Only the owner can edit payments." }, { status: 403, headers: NO_STORE });
 const cleanText = (value: unknown, max = 120) => typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -43,14 +43,15 @@ function parseGuests(value: unknown): GuestInput[] | null {
     const item = raw as Record<string, unknown>;
     const subtotalCents = toCents(item.serviceSubtotal);
     if (subtotalCents === null || !Array.isArray(item.services) || item.services.length > 30) return null;
-    const services: ReportService[] = [];
+    const services: ReportServiceLine[] = [];
     for (const rawService of item.services) {
       if (!rawService || typeof rawService !== "object") return null;
       const entry = rawService as Record<string, unknown>;
       const cents = toCents(entry.amount);
       const name = cleanText(entry.name);
-      if (!name || cents === null) return null;
-      let modifiers: { name: string; amount: number }[] | undefined;
+      const durationMinutes = entry.durationMinutes;
+      if (!name || cents === null || (durationMinutes !== undefined && (!Number.isInteger(durationMinutes) || Number(durationMinutes) < 0 || Number(durationMinutes) > 600))) return null;
+      let modifiers: ReportModifier[] | undefined;
       if (entry.modifiers !== undefined) {
         if (!Array.isArray(entry.modifiers) || entry.modifiers.length > 20) return null;
         modifiers = [];
@@ -59,11 +60,12 @@ function parseGuests(value: unknown): GuestInput[] | null {
           const modifier = rawModifier as Record<string, unknown>;
           const modifierName = cleanText(modifier.name);
           const modifierCents = toCents(modifier.amount);
-          if (!modifierName || modifierCents === null) return null;
-          modifiers.push({ name: modifierName, amount: modifierCents / 100 });
+          const modifierDuration = modifier.durationMinutes;
+          if (!modifierName || modifierCents === null || (modifierDuration !== undefined && (!Number.isInteger(modifierDuration) || Number(modifierDuration) < 0 || Number(modifierDuration) > 600))) return null;
+          modifiers.push({ name: modifierName, amount: modifierCents / 100, ...(modifierDuration !== undefined ? { durationMinutes: Number(modifierDuration) } : {}) });
         }
       }
-      services.push({ name, amount: cents / 100, ...(modifiers ? { modifiers } : {}) });
+      services.push({ name, amount: cents / 100, ...(durationMinutes !== undefined ? { durationMinutes: Number(durationMinutes) } : {}), ...(modifiers ? { modifiers } : {}) });
     }
     guests.push({ guestIndex: position, guestName: cleanText(item.guestName) || `Guest ${position + 1}`, technician: cleanText(item.technician, 60) || "Unassigned", services, serviceSubtotal: subtotalCents / 100 });
   }
@@ -76,7 +78,7 @@ export async function GET(request: Request) {
   if (!bookingId) return NextResponse.json({ error: "Provide a booking id." }, { status: 400, headers: NO_STORE });
   try {
     const records = await reportsDb.select().from(serviceRevenueReports).where(and(eq(serviceRevenueReports.userId, REPORT_USER_ID), eq(serviceRevenueReports.bookingId, bookingId))).orderBy(asc(serviceRevenueReports.guestIndex));
-    return NextResponse.json({ records }, { headers: NO_STORE });
+    return NextResponse.json({ records: records.map((record) => ({ ...record, services: normalizeReportServices(record.services) })) }, { headers: NO_STORE });
   } catch {
     return NextResponse.json({ error: "Payments storage is temporarily unavailable." }, { status: 503, headers: NO_STORE });
   }
@@ -144,7 +146,7 @@ export async function PUT(request: Request) {
           businessDate: torontoDate(transactedAt),
           guestName: guest.guestName,
           technician: technicians[guest.guestIndex] || guest.technician,
-          services: guest.services,
+          services: normalizeReportServices(guest.services),
           serviceSubtotal: guest.serviceSubtotal.toFixed(2),
           tipAmount: toAmount(shares[guest.guestIndex] ?? 0),
           paymentMethod: paymentMethod!,
@@ -162,7 +164,7 @@ export async function PUT(request: Request) {
     }
     await bumpSquareSyncVersion("checkout.manual");
     const records = await reportsDb.select().from(serviceRevenueReports).where(scope).orderBy(asc(serviceRevenueReports.guestIndex));
-    return NextResponse.json({ records }, { headers: NO_STORE });
+    return NextResponse.json({ records: records.map((record) => ({ ...record, services: normalizeReportServices(record.services) })) }, { headers: NO_STORE });
   } catch {
     return NextResponse.json({ error: "Payments storage is temporarily unavailable." }, { status: 503, headers: NO_STORE });
   }

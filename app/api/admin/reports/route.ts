@@ -5,6 +5,7 @@ import { isVerifiedOwner, verifyAdminSession } from "@/data/teamAccess";
 import { REPORT_USER_ID, reportsDb, serviceRevenueReports } from "@/data/reports-db";
 import { ADMIN_LOCATION_ID } from "@/data/squareCheckoutSync";
 import { getStaffRoster } from "@/data/squareStaff";
+import { normalizeReportServices, type ReportModifier, type ReportServiceLine } from "@/data/reportServices";
 
 function isDate(value: unknown): value is string {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T00:00:00Z`));
@@ -16,8 +17,7 @@ function getMontrealDate(date: Date) {
   return `${values.year}-${values.month}-${values.day}`;
 }
 
-type ReportModifier = { name: string; amount: number };
-type ReportService = { name: string; amount: number; modifiers?: ReportModifier[] };
+type ReportService = ReportServiceLine;
 
 function parseReportServices(value: unknown): ReportService[] | null {
   if (!Array.isArray(value) || value.length > 50) return null;
@@ -27,7 +27,8 @@ function parseReportServices(value: unknown): ReportService[] | null {
     const service = rawService as Record<string, unknown>;
     const name = typeof service.name === "string" ? service.name.trim().slice(0, 180) : "";
     const amount = service.amount;
-    if (!name || typeof amount !== "number" || !Number.isFinite(amount) || amount < 0 || amount > 100_000) return null;
+    const durationMinutes = service.durationMinutes;
+    if (!name || typeof amount !== "number" || !Number.isFinite(amount) || amount < 0 || amount > 100_000 || (durationMinutes !== undefined && (!Number.isInteger(durationMinutes) || Number(durationMinutes) < 0 || Number(durationMinutes) > 600))) return null;
     let modifiers: ReportModifier[] | undefined;
     if (service.modifiers !== undefined) {
       if (!Array.isArray(service.modifiers) || service.modifiers.length > 20) return null;
@@ -37,11 +38,12 @@ function parseReportServices(value: unknown): ReportService[] | null {
         const modifier = rawModifier as Record<string, unknown>;
         const modifierName = typeof modifier.name === "string" ? modifier.name.trim().slice(0, 180) : "";
         const modifierAmount = modifier.amount;
-        if (!modifierName || typeof modifierAmount !== "number" || !Number.isFinite(modifierAmount) || modifierAmount < 0 || modifierAmount > 100_000) return null;
-        modifiers.push({ name: modifierName, amount: Math.round(modifierAmount * 100) / 100 });
+        const modifierDuration = modifier.durationMinutes;
+        if (!modifierName || typeof modifierAmount !== "number" || !Number.isFinite(modifierAmount) || modifierAmount < 0 || modifierAmount > 100_000 || (modifierDuration !== undefined && (!Number.isInteger(modifierDuration) || Number(modifierDuration) < 0 || Number(modifierDuration) > 600))) return null;
+        modifiers.push({ name: modifierName, amount: Math.round(modifierAmount * 100) / 100, ...(modifierDuration !== undefined ? { durationMinutes: Number(modifierDuration) } : {}) });
       }
     }
-    services.push({ name, amount: Math.round(amount * 100) / 100, ...(modifiers ? { modifiers } : {}) });
+    services.push({ name, amount: Math.round(amount * 100) / 100, ...(durationMinutes !== undefined ? { durationMinutes: Number(durationMinutes) } : {}), ...(modifiers ? { modifiers } : {}) });
   }
   return services;
 }
@@ -67,7 +69,7 @@ export async function GET(request: Request) {
       ...roster.map((member) => member.name),
       ...records.map((record) => record.technician),
     ])).filter((name) => name && name !== "Unassigned" && !/^Option\s+\d+$/i.test(name)).sort((left, right) => left.localeCompare(right));
-    return NextResponse.json({ records, technicians, role: session.role, viewer: session.name, webhookConfigured: Boolean(process.env.GOOGLE_SHEETS_REPORTS_WEBHOOK_URL) }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ records: records.map((record) => ({ ...record, services: normalizeReportServices(record.services) })), technicians, role: session.role, viewer: session.name, webhookConfigured: Boolean(process.env.GOOGLE_SHEETS_REPORTS_WEBHOOK_URL) }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return NextResponse.json({ error: "Reports storage is temporarily unavailable." }, { status: 503 });
   }
@@ -111,7 +113,7 @@ export async function POST(request: Request) {
     businessDate: getMontrealDate(transactionDate),
     guestName,
     technician,
-    services,
+    services: normalizeReportServices(services),
     serviceSubtotal: serviceSubtotal.toFixed(2),
     tipAmount: tipAmount.toFixed(2),
     paymentMethod,

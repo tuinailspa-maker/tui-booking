@@ -3,7 +3,7 @@
 import { useRef, useState, useSyncExternalStore } from "react";
 import useSWR from "swr";
 import { useSquareSync } from "@/hooks/use-square-sync";
-import { allServices, selectedServiceDuration, selectedServicePrice, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
+import { allServices, selectedServiceDuration, selectedServicePrice, serviceDisplayName, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
 import { ServiceTree } from "@/components/booking/service-tree";
 import { translations } from "@/components/booking/copy";
 import { getClosingTimeForDate } from "@/data/staffSchedule";
@@ -271,7 +271,16 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
       allocatedTip += tipShare;
       const services = ids.flatMap((id) => {
         const service = allServices.find((item) => item.id === id);
-        return service ? [{ name: serviceDisplayNameWithAddOn(service, "en", addOns[guestIndex]?.[id]), amount: linePrice(guestIndex, id) }] : [];
+        if (!service) return [];
+        const totalPrice = linePrice(guestIndex, id);
+        const addOn = service.addOn?.key === addOns[guestIndex]?.[id] ? service.addOn : undefined;
+        const addOnAmount = addOn ? Math.min(addOn.priceCad, totalPrice) : 0;
+        return [{
+          name: serviceDisplayName(service, "en"),
+          amount: totalPrice - addOnAmount,
+          durationMinutes: service.durationMinutes,
+          ...(addOn ? { modifiers: [{ name: addOn.nameEn, amount: addOnAmount, durationMinutes: addOn.durationMinutes }] } : {}),
+        }];
       });
       const response = fetch("/api/admin/reports", {
         method: "POST",

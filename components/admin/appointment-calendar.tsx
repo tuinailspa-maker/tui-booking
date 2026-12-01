@@ -76,7 +76,7 @@ function isUnassigned(booking: CalendarBooking, staffNames: string[] = DEFAULT_S
 
 function serviceSummary(booking: CalendarBooking) {
   const names = booking.serviceIds.flat().map((id) => serviceById.get(id)?.nameEn).filter((name): name is string => Boolean(name));
-  if (names.length === 0) return "Service to be selected";
+  if (names.length === 0) return "Unmapped Square service";
   return `${names.slice(0, 2).join(" · ")}${names.length > 2 ? ` +${names.length - 2} more` : ""}`;
 }
 

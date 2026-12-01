@@ -11,7 +11,7 @@ export type ReportRecord = {
   paymentMethod?: string;
   guestName: string;
   technician: string;
-  services: Array<{ name: string; amount: number; modifiers?: Array<{ name: string; amount: number }> }>;
+  services: Array<{ name: string; amount: number; durationMinutes?: number; modifiers?: Array<{ name: string; amount: number; durationMinutes?: number }> }>;
   serviceSubtotal: string;
   tipAmount: string;
   squareTipAmount: string | null;
@@ -60,8 +60,8 @@ export function toRow(record: ReportRecord): ReportRow {
   const tax = cents(tps + tvq);
   const price = cents(subtotal + discount);
   const service = record.services.map((item) => [
-    `${item.name} — ${money(item.amount)}`,
-    ...(item.modifiers ?? []).map((modifier) => `  ${modifier.name} — ${money(modifier.amount)}`),
+    `${item.name}${item.durationMinutes !== undefined ? ` · ${item.durationMinutes} min` : ""} — ${money(item.amount)}`,
+    ...(item.modifiers ?? []).map((modifier) => `  ${modifier.name}${modifier.durationMinutes !== undefined ? ` · ${modifier.durationMinutes} min` : ""} — ${money(modifier.amount)}`),
   ].join("\n")).join("\n") || "Service";
   return {
     id: record.id,

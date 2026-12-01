@@ -44,7 +44,7 @@ export function buildSquareOrder(bill: BillTotals, live: Map<string, SquareServi
         uid,
         name: line.nameEn,
         quantity: "1",
-        note: guestNote,
+        note: `${guestNote} · ${line.durationMinutes} min`,
         base_price_money: cad(baseCents),
         ...(modifiers ? { modifiers } : {}),
       });
@@ -56,7 +56,7 @@ export function buildSquareOrder(bill: BillTotals, live: Map<string, SquareServi
       uid,
       ...(variation ? { catalog_object_id: variation.variationId } : { name: line.nameEn, base_price_money: cad(line.basePriceCents) }),
       quantity: "1",
-      note: guestNote,
+      note: `${guestNote} · ${line.durationMinutes} min`,
       ...(modifiers ? { modifiers } : {}),
     });
   });

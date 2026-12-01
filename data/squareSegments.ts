@@ -17,13 +17,12 @@ export class SegmentMappingError extends Error {
 
 /**
  * One sequential segment per selected service at its base duration, followed by a segment for its option
- * surcharge (e.g. "+ Extra Strong Calcium gel") at the add-on's duration, so Square bills base + surcharge.
+ * surcharge (e.g. "+ Extra Strong Calcium gel") when present; otherwise the add-on minutes are folded into the base segment.
  * Prices and minutes come from serviceTree.
  *
- * A billable service (price > 0) with no live Square variation fails the booking instead of being folded
- * into another segment's time: that fold is what made a second service (e.g. Feets after Hands) vanish from
- * Square's "Services and items" while still blocking its minutes. Only $0 options, which Square never
- * bills, may add their minutes to the last segment. The segment minutes must always equal the selected minutes.
+ * A billable service (price > 0) with no live base Square variation fails the booking rather than being
+ * folded into another service's segment. Only $0 options may add their minutes to the last segment. The
+ * segment minutes must always equal the selected minutes.
  */
 export function buildGuestSegments(
   serviceIds: string[],
@@ -45,18 +44,12 @@ export function buildGuestSegments(
       freeMinutes += line.durationMinutes;
       continue;
     }
-    const addOnMinutes = line.addOnKey && service.addOn ? service.addOn.durationMinutes : 0;
+    const requestedAddOnMinutes = line.addOnKey && service.addOn ? service.addOn.durationMinutes : 0;
+    const surcharge = line.addOnKey ? live.get(surchargeLinkKey(line.serviceId, line.addOnKey)) : undefined;
+    const addOnMinutes = surcharge ? requestedAddOnMinutes : 0;
     segments.push({ duration_minutes: line.durationMinutes - addOnMinutes, service_variation_id: variation.variationId, service_variation_version: variation.version, team_member_id: teamMemberId });
-    if (line.addOnKey) {
-      const surcharge = live.get(surchargeLinkKey(line.serviceId, line.addOnKey));
-      if (!surcharge) {
-        throw new SegmentMappingError(
-          "SURCHARGE_VARIATION_NOT_FOUND",
-          surchargeLinkKey(line.serviceId, line.addOnKey),
-          `"${line.nameEn} + ${line.addOnNameEn ?? line.addOnKey}" has no Square surcharge variation. Run the Square catalog sync in the admin.`,
-        );
-      }
-      segments.push({ duration_minutes: addOnMinutes, service_variation_id: surcharge.variationId, service_variation_version: surcharge.version, team_member_id: teamMemberId });
+    if (line.addOnKey && surcharge) {
+      segments.push({ duration_minutes: requestedAddOnMinutes, service_variation_id: surcharge.variationId, service_variation_version: surcharge.version, team_member_id: teamMemberId });
     }
   }
   if (segments.length === 0) {
