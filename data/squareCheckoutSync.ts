@@ -239,6 +239,21 @@ export function resolveBookingSelection(booking: SyncBooking, index: VariationIn
   const live = selectionFromVariationIds((booking.appointment_segments ?? []).flatMap((segment) => segment.service_variation_id ? [segment.service_variation_id] : []), index);
   if (!live) return note;
   if (note.serviceIds.length === 0) return live;
+
+  // A surcharge can appear as its own Square service segment when the catalog has not linked its
+  // SKU yet. The seller note is written by booking creation and disambiguates that $5 calcium item
+  // from an unrelated standalone treatment: keep the booked manicure and fold the segment back
+  // into its selected add-on instead of reporting a second service.
+  const calciumServiceId = "treatment-extra-calcium-strong-gel";
+  const calciumAddOnService = note.serviceIds.find((serviceId) => {
+    const service = serviceById.get(serviceId);
+    return service?.addOn?.key === "extra-calcium-gel" && note.addOns[serviceId] === "extra-calcium-gel";
+  });
+  if (calciumAddOnService && live.serviceIds.length > note.serviceIds.length && live.serviceIds.includes(calciumServiceId)) {
+    live.serviceIds = live.serviceIds.filter((serviceId) => serviceId !== calciumServiceId);
+    live.addOns[calciumAddOnService] = "extra-calcium-gel";
+  }
+
   const noteInSquare: ServiceSelection = { serviceIds: note.serviceIds.filter((id) => index.linkedServiceIds.has(id)), addOns: note.addOns };
   if (sameSelection(noteInSquare, live)) return note;
   const hasUnresolvedSegments = (booking.appointment_segments ?? []).some((segment) =>
