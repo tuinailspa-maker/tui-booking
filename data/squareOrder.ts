@@ -10,6 +10,7 @@ export type SquareOrderOptions = {
   /** Payment links have no tip field, so the tip is added as a non-taxable, post-tax service charge. */
   includeTipAsServiceCharge: boolean;
   metadata?: Record<string, string>;
+  technicians?: string[];
 };
 
 /** Internal service id -> its live Square variation. */
@@ -33,6 +34,8 @@ export function buildSquareOrder(bill: BillTotals, live: Map<string, SquareServi
   bill.lines.forEach((line, index) => {
     const uid = `tui-${index + 1}`;
     const guestNote = `Guest ${line.guestIndex + 1}`;
+    const technician = options.technicians?.[line.guestIndex]?.trim();
+    const lineNote = [guestNote, technician ? `Technician: ${technician}` : "", `${line.durationMinutes} min`].filter(Boolean).join(" · ");
     const modifierCents = line.addOnPriceCents > 0 && line.priceCents >= line.addOnPriceCents ? line.addOnPriceCents : 0;
     const modifiers = modifierCents > 0
       ? [{ name: line.addOnNameEn ?? "Add-on", quantity: "1", base_price_money: cad(modifierCents) }]
@@ -44,7 +47,7 @@ export function buildSquareOrder(bill: BillTotals, live: Map<string, SquareServi
         uid,
         name: line.nameEn,
         quantity: "1",
-        note: `${guestNote} · ${line.durationMinutes} min`,
+        note: lineNote,
         base_price_money: cad(baseCents),
         ...(modifiers ? { modifiers } : {}),
       });
@@ -56,7 +59,7 @@ export function buildSquareOrder(bill: BillTotals, live: Map<string, SquareServi
       uid,
       ...(variation ? { catalog_object_id: variation.variationId } : { name: line.nameEn, base_price_money: cad(line.basePriceCents) }),
       quantity: "1",
-      note: `${guestNote} · ${line.durationMinutes} min`,
+      note: lineNote,
       ...(modifiers ? { modifiers } : {}),
     });
   });

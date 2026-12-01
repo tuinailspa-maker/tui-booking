@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { openAppUrl, printReturnUrl } from "@/lib/print-return";
 import { billRequestPayload, calculateBill, centsToDollars, TIP_CHOICES, type BillInput, type TipChoice } from "@/data/billing";
 import { selectedServiceDuration, selectedServicePrice, serviceById, serviceDisplayName, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
@@ -15,6 +15,8 @@ type BackupBillProps = {
   serviceAddOns: Record<string, ServiceAddOnKey>[];
   priceOverrides?: Record<string, number>[];
   technicians?: string[];
+  guestNames?: string[];
+  mergeAction?: ReactNode;
   customerName?: string;
   customerPhone?: string;
   squareServiceReference?: string[];
@@ -507,7 +509,7 @@ export function buildLegacyStarMpopReceiptHtml(receiptData: StarReceiptData, lan
   return `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tui Nail Spa receipt</title><style>@page{size:58mm auto;margin:0}*{box-sizing:border-box}html,body{width:58mm;margin:0;padding:0;background:#fff;color:#000}body{font:10px/1.35 Arial,Helvetica,sans-serif;-webkit-print-color-adjust:exact;print-color-adjust:exact}.receipt{width:58mm;padding:2.5mm 3mm}.brand{display:grid;grid-template-columns:1fr 2fr;align-items:center;gap:2mm;padding-bottom:2mm;border-bottom:1px solid #000}.logo{width:100%;height:auto}.store strong{display:block;font-size:13px;line-height:1.1}.store address,.store a{font:normal 8px/1.3 Arial,sans-serif;color:#000;text-decoration:none}.hours{padding:2mm 0;border-bottom:1px dashed #000;font-size:8px}.receipt-meta{padding:2mm 0}.row,.item{display:flex;justify-content:space-between;gap:2mm;margin:1.2mm 0}.row span,.item span{min-width:0;overflow-wrap:anywhere}.item{align-items:flex-start}.item strong,.row strong{white-space:nowrap}.guest{padding:1.5mm 0;border-top:1px dashed #000}.guest-title{font-weight:700}.meta,small{font-size:8px}.totals{padding-top:2mm;border-top:1px solid #000}.grand{margin-top:2mm;padding-top:2mm;border-top:1px solid #000;font-size:12px;font-weight:700}.tax-id{padding-top:2mm;border-top:1px dashed #000;font-size:8px}.thank{text-align:center;padding-top:2mm;font-weight:700}@media print{html,body{width:58mm}body{margin:0}}</style></head><body><main id="star-mpop-receipt" class="receipt"><div class="topline"><strong>Tui nail spa · ${escapeHtml(RECEIPT_QST)}</strong><span>#${escapeHtml(receiptData.orderCode)}<br>${escapeHtml(receiptData.dateTime)}</span></div><header class="brand"><svg class="logo" viewBox="0 0 100 100" role="img" aria-label="Tui Nail Spa"><circle cx="50" cy="50" r="46" fill="none" stroke="#000" stroke-width="3"/><text x="50" y="59" text-anchor="middle" font-family="Georgia,serif" font-size="42" font-weight="bold" fill="#000">Tui</text></svg><div class="store"><strong>Tui Nail Spa</strong><address>1570 Rue Saint-Timothée, Ste 100<br>Montréal, QC H2L 3N9<br><a href="tel:4387777043">438-777-7043</a></address></div></header><div class="hours">${escapeHtml(copy.hours)}</div><div class="receipt-meta">${receiptData.dateTime ? `<div class="row"><span>${copy.dateTime}</span><strong>${escapeHtml(receiptData.dateTime)}</strong></div>` : ""}${receiptData.customerName || receiptData.customerPhone ? `<div>${escapeHtml([receiptData.customerName, receiptData.customerPhone].filter(Boolean).join(" · "))}</div>` : ""}</div>${guestsHtml}<section class="totals"><div class="row"><span>${copy.subtotal}</span><strong>${money(receiptData.subtotal)}</strong></div><div class="row"><span>${copy.tps}</span><strong>${money(receiptData.tps)}</strong></div><div class="row"><span>${copy.tvq}</span><strong>${money(receiptData.tvq)}</strong></div><div class="row"><span>${copy.tip}</span><strong>${money(receiptData.tip)}</strong></div><div class="row grand"><span>${copy.total}</span><strong>${money(receiptData.grandTotal)}</strong></div></section><div class="tax-id">${escapeHtml(RECEIPT_GST)}<br>${escapeHtml(RECEIPT_QST)}<br>${escapeHtml(receiptData.paymentInfo)}</div><footer class="thank">${copy.thanks}</footer></main></body></html>`;
 }
 
-export function BackupBill({ language, date, time, selections, serviceAddOns, priceOverrides, technicians = [], customerName, customerPhone, squareServiceReference = [], triggerLabel, markCheckedOutLabel, bookingId, terminalEnabled = false, manualDiscountAmount = 0, onMarkCheckedOut, onBillSelectionChange, squarePayment, onSyncFromSquare }: BackupBillProps) {
+export function BackupBill({ language, date, time, selections, serviceAddOns, priceOverrides, technicians = [], guestNames = [], mergeAction, customerName, customerPhone, squareServiceReference = [], triggerLabel, markCheckedOutLabel, bookingId, terminalEnabled = false, manualDiscountAmount = 0, onMarkCheckedOut, onBillSelectionChange, squarePayment, onSyncFromSquare }: BackupBillProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [squareSyncBusy, setSquareSyncBusy] = useState(false);
   const [squareSyncMessage, setSquareSyncMessage] = useState("");
@@ -693,10 +695,14 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
       const response = await fetch("/api/square/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...billRequestPayload(billInput), bookingId, customerName, customerPhone, idempotencyKey: crypto.randomUUID() }),
+        body: JSON.stringify({ ...billCheckoutPayload(), bookingId, customerName, customerPhone, idempotencyKey: crypto.randomUUID() }),
       });
       const result = await response.json().catch(() => null);
       if (!response.ok || typeof result?.url !== "string") throw new Error(result?.error || "Could not create a Square checkout link.");
+      if (typeof result.orderId === "string") {
+        window.sessionStorage.setItem(`tui-square-order:${bookingId}`, result.orderId);
+        window.dispatchEvent(new Event("tui-square-order-change"));
+      }
       if (popup) popup.location.href = result.url;
       else window.location.assign(result.url);
     } catch (error) {
@@ -710,6 +716,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
   function billCheckoutPayload() {
     return {
       ...billRequestPayload(billInput),
+      technicians: technicians.slice(0, billSelections.length),
     };
   }
 
@@ -741,6 +748,10 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
     try {
       const result = await postTerminal({ action: "payment-link", bookingId, customerName, customerPhone, ...billCheckoutPayload(), idempotencyKey: paymentLinkFallback.idempotencyKey });
       if (typeof result.url !== "string") throw new Error("Square did not return a payment link.");
+      if (typeof result.orderId === "string") {
+        window.sessionStorage.setItem(`tui-square-order:${bookingId}`, result.orderId);
+        window.dispatchEvent(new Event("tui-square-order-change"));
+      }
       if (popup) popup.location.href = result.url;
       else window.location.assign(result.url);
       setTerminalStatusMessage(`Square payment link opened for ${money(Number(result.amountCents) / 100)}. After the card is paid, choose "Mark checked out".`);
@@ -845,6 +856,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
   function receiptGuestName(index: number) {
     const label = receiptLanguage === "en" ? "Guest" : "Client";
     const client = customerName?.trim();
+    if (guestNames[index]?.trim()) return guestNames[index].trim();
     if (!client) return `${label} ${index + 1}`;
     if (index === 0) return client;
     return `${label} ${index + 1} · ${receiptLanguage === "en" ? "with" : "avec"} ${client}`;
@@ -876,7 +888,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
       technician: technicians[index] || "—",
       items: items.map(({ service, addOnKey }) => {
         const totalPrice = itemEffectivePrice(index, service.id, addOnKey);
-        const addOnPrice = service.addOn?.key === addOnKey ? Math.min(service.addOn.priceCad, totalPrice) : 0;
+        const addOnPrice = service.addOn && service.addOn.key === addOnKey ? Math.min(service.addOn.priceCad, totalPrice) : 0;
         return {
           name: serviceDisplayName(service, receiptLanguage),
           duration: selectedServiceDuration(service, addOnKey),
@@ -957,7 +969,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
 
   return (
     <>
-      <button className="backup-bill-trigger" type="button" onClick={openBill}>{triggerLabel ?? text.trigger}</button>
+      <div className="backup-bill-actions"><button className="backup-bill-trigger" type="button" onClick={openBill}>{triggerLabel ?? text.trigger}</button>{mergeAction}</div>
       <dialog
         ref={dialogRef}
         className="backup-bill-dialog"
@@ -1022,11 +1034,11 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
             ))}
             <section className="print-receipt-totals">
               {discountAmount > 0 && <div className="print-receipt-row"><span>Discount / Rabais</span><strong>-{money(discountAmount)}</strong></div>}
-              <div className="print-receipt-row"><span>Purchase Subtotal</span><strong>{money(subtotal)}</strong></div>
-              <div className="print-receipt-row"><span>TVQ (9.975%)</span><strong>{money(tvq)}</strong></div>
-              <div className="print-receipt-row"><span>TPS (5%)</span><strong>{money(tps)}</strong></div>
-              <div className="print-receipt-row"><span>Tip</span><strong>{money(tipAmount)}</strong></div>
-              <div className="print-receipt-row print-receipt-grand"><strong>Total</strong><strong>{money(grandTotal)}</strong></div>
+              <div className="print-receipt-row"><span>{text.subtotal}</span><strong>{money(subtotal)}</strong></div>
+              <div className="print-receipt-row"><span>{text.tvq}</span><strong>{money(tvq)}</strong></div>
+              <div className="print-receipt-row"><span>{text.tps}</span><strong>{money(tps)}</strong></div>
+              <div className="print-receipt-row"><span>{text.tip}</span><strong>{money(tipAmount)}</strong></div>
+              <div className="print-receipt-row print-receipt-grand"><strong>{text.grandTotal}</strong><strong>{money(grandTotal)}</strong></div>
             </section>
             <div className="print-receipt-payment">{receiptPaymentLabel}</div>
             <div className="print-receipt-thanks">NOUS APPRÉCIONS VOS AFFAIRES !<br />WE APPRECIATE YOUR BUSINESS !</div>

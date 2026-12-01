@@ -198,6 +198,8 @@ button { color: inherit; }
 .service-leaf.is-added .leaf-action { color: var(--sage); }
 .validation-note { margin: 13px 0 0; color: #985e52; font-size: 10px; line-height: 1.65; }
 
+.backup-bill-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.backup-bill-actions .backup-bill-trigger { margin: 0; }
 .backup-bill-trigger { display: block; width: fit-content; min-height: 32px; margin: 12px 0 0 auto; padding: 0 12px; border: 1px solid var(--line); background: transparent; color: #615c54; cursor: pointer; font-size: 9px; letter-spacing: .08em; text-transform: uppercase; }
 .backup-bill-trigger:hover { border-color: #c7b38f; color: var(--ink); }
 .backup-bill-dialog { width: min(520px, calc(100% - 32px)); max-height: calc(100dvh - 32px); margin: auto; overflow: auto; padding: 0; border: 1px solid var(--line); background: #fff; color: var(--ink); }
@@ -1052,7 +1054,8 @@ button { color: inherit; }
 .admin-calendar-card { position: absolute; z-index: 3; left: 4px; width: calc(100% - 8px); overflow: hidden; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 3px 6px; border: 0; border-left: 4px solid #006aff; border-radius: 4px; background: #ebf5ff; color: #17212e; text-align: left; cursor: pointer; }
 .admin-calendar-card.is-checked-in { border-left-color: #10b981; background: #ecfdf5; }
 .admin-calendar-card.is-in-service { border-left-color: #8b5cf6; background: #f5f0ff; }
-.admin-calendar-card.is-checked-out { border-left-color: #6b7280; background: #f3f4f6; color: #50555c; }
+ .admin-calendar-card.is-checked-out { border-left-color: #6b7280; background: #f3f4f6; color: #50555c; }
+ .admin-calendar-card.is-merged { border-left-color: #a39a88; background: #f4f2ed; color: #625d54; }
 .admin-calendar-card.is-unassigned { border-left-color: #8a8f98; background: #f4f5f6; }
 .admin-list-booking.is-unassigned { border-left-color: #8a8f98; }
 .admin-calendar-card strong { flex-shrink: 0; max-width: 100%; overflow: hidden; font-size: 8px; font-weight: 600; line-height: 1.1; text-overflow: ellipsis; white-space: nowrap; }
@@ -1064,7 +1067,8 @@ button { color: inherit; }
 .admin-list-booking:last-child { border-bottom: 0; }
 .admin-list-booking.is-checked-in { border-left-color: #10b981; }
 .admin-list-booking.is-in-service { border-left-color: #8b5cf6; }
-.admin-list-booking.is-checked-out { border-left-color: #6b7280; }
+ .admin-list-booking.is-checked-out { border-left-color: #6b7280; }
+ .admin-list-booking.is-merged { border-left-color: #a39a88; background: #f4f2ed; color: #625d54; }
 .admin-list-booking > strong { font-size: 11px; }
 .admin-list-booking > span { display: grid; gap: 4px; }
 .admin-list-booking > span b { font-size: 11px; }
@@ -1197,7 +1201,50 @@ button { color: inherit; }
  .admin-square-order-confirmation { display: grid; gap: 5px; margin: 0 0 12px; padding: 11px; border: 1px solid #c9decf; border-radius: 6px; background: #f1f8f3; color: #244b31; font-size: 10px; line-height: 1.5; }
  .admin-square-order-confirmation span { color: #58745f; font-size: 9px; overflow-wrap: anywhere; }
  .admin-drawer-bill { margin: 0 0 11px; }
- .admin-drawer-bill .backup-bill-trigger { width: 100%; min-height: 39px; border: 1px solid #111; border-radius: 5px; background: #111; color: #fff; font-size: 10px; }
+ .admin-drawer-bill .backup-bill-actions { justify-content: stretch; }
+ .admin-drawer-bill .backup-bill-trigger, .admin-drawer-bill .merge-bill-trigger { width: auto; flex: 1 1 160px; min-height: 39px; margin: 0; border-radius: 5px; font-size: 10px; }
+ .admin-drawer-bill .backup-bill-trigger { border: 1px solid #111; background: #111; color: #fff; }
+ .admin-drawer-bill .merge-bill-trigger { border-color: #d9d3c7; background: #f7f5f0; color: #514b40; letter-spacing: .02em; }
+ .admin-drawer-bill .merge-bill-trigger:hover { border-color: #a99a7b; background: #eee9dc; }
+ .admin-card-actions .backup-bill-actions { display: contents; }
+ .admin-merge-selector, .admin-merge-summary { display: grid; gap: 10px; margin: 0 0 12px; padding: 12px; border: 1px solid var(--admin-line); border-radius: 7px; background: #fff; }
+ .admin-merge-selector { background: #fcfaf6; }
+ .admin-merge-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+ .admin-merge-heading h3 { margin: 3px 0 0; color: #17191c; font-size: 13px; font-weight: 650; }
+ .admin-merge-heading > span { flex: 0 0 auto; color: #777e87; font-size: 9px; font-variant-numeric: tabular-nums; }
+ .admin-merge-copy, .admin-merge-empty, .admin-merge-locked { margin: 0; color: #747a81; font-size: 9px; line-height: 1.5; }
+ .admin-merge-options { display: grid; gap: 7px; max-height: 270px; overflow-y: auto; }
+ .admin-merge-option { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: start; gap: 9px; padding: 9px; border: 1px solid #e4e1da; border-radius: 6px; background: #fff; color: #25282c; cursor: pointer; }
+ .admin-merge-option.is-highlighted { border-color: #c9b891; background: #fbf8f0; }
+ .admin-merge-option.is-selected { border-color: #6e816f; box-shadow: inset 0 0 0 1px #6e816f; }
+ .admin-merge-option input { width: 15px; height: 15px; margin: 2px 0 0; accent-color: #596e5b; }
+ .admin-merge-option-main { display: grid; min-width: 0; gap: 4px; }
+ .admin-merge-option-title { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+ .admin-merge-option-title strong, .admin-merge-current-row strong { color: #222; font-size: 10px; font-weight: 650; }
+ .admin-merge-option-title time { color: #4d535b; font-size: 9px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+ .admin-merge-option small, .admin-merge-current-row small { color: #737983; font-size: 8px; line-height: 1.4; }
+ .admin-merge-option em { color: #80663c; font-size: 8px; font-style: normal; font-weight: 600; }
+ .admin-merge-option > b { color: #24282d; font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+ .admin-merge-estimate { display: grid; gap: 4px; padding-top: 8px; border-top: 1px solid #e4e1da; }
+ .admin-merge-estimate > span, .admin-merge-current-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+ .admin-merge-estimate > span { color: #555c65; font-size: 9px; }
+ .admin-merge-estimate strong { color: #151515; font-size: 11px; font-variant-numeric: tabular-nums; }
+ .admin-merge-estimate small { color: #777e87; font-size: 8px; }
+ .admin-merge-current-row { padding: 8px 0; border-top: 1px solid #eeece7; }
+ .admin-merge-current-row > span { display: grid; gap: 3px; min-width: 0; }
+ .admin-merge-current-row > b { color: #25282c; font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+ .admin-merge-unmerge { min-height: 28px; padding: 0 8px; border: 1px solid #e1d4c8; border-radius: 4px; background: #fff; color: #72574b; cursor: pointer; font: 9px Arial, sans-serif; }
+ .admin-merge-unmerge:disabled { opacity: .55; cursor: not-allowed; }
+ .admin-merge-actions { display: flex; justify-content: flex-end; gap: 8px; }
+ .admin-merge-actions button { min-height: 32px; padding-inline: 10px; font-size: 9px; }
+ @media (max-width: 420px) {
+   .admin-merge-option { grid-template-columns: 16px minmax(0, 1fr); }
+   .admin-merge-option > b { grid-column: 2; justify-self: start; }
+   .admin-merge-current-row { flex-wrap: wrap; }
+ }
+ .admin-merge-notice { display: grid; gap: 5px; margin: 0 0 12px; padding: 11px; border: 1px solid #d9d3c7; border-radius: 6px; background: #f5f3ee; color: #625d54; font-size: 10px; line-height: 1.5; }
+ .admin-merge-notice strong { color: #37352f; }
+ .admin-merge-notice span { overflow-wrap: anywhere; }
  .admin-drawer-footer { display: flex; gap: 8px; padding: 12px 0 0; border-top: 1px solid var(--admin-line); }
 .admin-drawer-footer button { flex: 1; min-height: 38px; border-radius: 5px; font-size: 10px; }
 .admin-drawer-footer .admin-primary-button { background: #111; color: #fff; }

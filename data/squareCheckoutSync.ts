@@ -785,6 +785,16 @@ export async function reconcileSquareCheckouts(
     if (!match.byReference && bookingRows.length > 0 && bookingRows.every((row) => row.squareOrderId !== match.order.id)) continue;
 
     const payment = summarizeOrder(match.order, paymentTip(match.order));
+    if (bookingRows.length > 0 && bookingRows.every((row) => row.squareOrderId === match.order.id)) {
+      const selections = group.bookings.map((booking) => resolveBookingSelection(booking, index));
+      results.set(group.primaryId, {
+        bookingId: group.primaryId,
+        serviceIds: selections.map((item) => item.serviceIds),
+        addOns: selections.map((item) => item.addOns),
+        payment,
+      });
+      continue;
+    }
     const orderGuestIndices = group.bookings.map((booking, index) =>
       Math.max(0, Number(booking.seller_note?.match(GROUP_MARKER)?.[2] ?? index + 1) - 1),
     );

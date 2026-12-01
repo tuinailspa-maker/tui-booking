@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { calculateBill, parseBillInput } from "@/data/billing";
 import { SQUARE_API_VERSION } from "@/data/squareConfig";
+import { getAppointmentMergeContext } from "@/data/appointmentMerges";
 import { assertSquareOrderMatchesBill, buildSquareOrder, loadLiveVariations } from "@/data/squareOrder";
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -23,13 +24,25 @@ export async function POST(request: Request) {
   const customerName = typeof body.customerName === "string" ? body.customerName.trim().slice(0, 100) : "";
   const customerPhone = typeof body.customerPhone === "string" ? body.customerPhone.trim().slice(0, 30) : "";
   const bookingId = typeof body.bookingId === "string" ? body.bookingId.trim().slice(0, 100) : "";
+  try {
+    const merge = await getAppointmentMergeContext(bookingId);
+    if (merge?.role === "secondary") return jsonError("This appointment is merged into another bill.", 409);
+    if (merge?.role === "primary" && parsed.value.selections.length !== merge.guestCount) return jsonError("This bill now includes merged appointments. Refresh the appointment and try again.", 409);
+  } catch {
+    return jsonError("Could not verify the bill. Refresh and try again.", 503);
+  }
   const requestKey = typeof body.idempotencyKey === "string" && /^[0-9a-f-]{36}$/i.test(body.idempotencyKey) ? body.idempotencyKey : crypto.randomUUID();
 
+  if (body.technicians !== undefined && (!Array.isArray(body.technicians) || body.technicians.length > parsed.value.selections.length || body.technicians.some((value: unknown) => typeof value !== "string"))) {
+    return jsonError("Invalid technician assignments.", 400);
+  }
+  const technicians = Array.isArray(body.technicians) ? body.technicians.map((value: string) => value.trim().slice(0, 60)) : [];
   const live = await loadLiveVariations();
   const order = buildSquareOrder(bill, live, {
     locationId,
     referenceId: bookingId || `TUI-${Date.now().toString(36).toUpperCase()}`,
     includeTipAsServiceCharge: true,
+    technicians,
     metadata: { ...(customerName ? { customer_name: customerName } : {}), ...(customerPhone ? { customer_phone: customerPhone } : {}) },
   });
 

@@ -1,9 +1,10 @@
 "use client";
 
-import { useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import useSWR from "swr";
 import { useSquareSync } from "@/hooks/use-square-sync";
 import { allServices, selectedServiceDuration, selectedServicePrice, serviceDisplayName, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
+import { MAX_BILL_GUESTS } from "@/data/billing";
 import { ServiceTree } from "@/components/booking/service-tree";
 import { translations } from "@/components/booking/copy";
 import { getClosingTimeForDate } from "@/data/staffSchedule";
@@ -25,6 +26,20 @@ function subscribeToSquareOrders(callback: () => void) {
 function readSquareOrder(bookingId: string) {
   return window.sessionStorage.getItem(`tui-square-order:${bookingId}`) ?? "";
 }
+
+export type MergeAppointment = {
+  id: string;
+  customerName: string;
+  phone: string;
+  startAt: string;
+  technicians: string[];
+  serviceIds: string[][];
+  addOns: Record<string, ServiceAddOnKey>[];
+  guestNames: string[];
+  durationMinutes: number;
+  subtotal: number;
+  highlightReason?: string;
+};
 
 type ServiceEditorProps = {
   initialServiceIds: string[][];
@@ -52,6 +67,11 @@ type ServiceEditorProps = {
   onBookingCreated?: () => Promise<void>;
   bookingId: string;
   staffNames?: string[];
+  mergeCandidates?: MergeAppointment[];
+  mergedAppointments?: MergeAppointment[];
+  mergedInto?: string;
+  onMergeAppointments?: (secondaryBookingIds: string[]) => Promise<void>;
+  onUnmergeAppointment?: (secondaryBookingId: string) => Promise<void>;
 };
 
 async function fetchSlotAvailability([url, date, partySize, durationMinutes]: readonly [string, string, number, number]): Promise<Record<string, string[]>> {
@@ -79,7 +99,7 @@ function formatSlot(time: string) {
   return `${hour % 12 || 12}:${String(minute).padStart(2, "0")} ${hour < 12 ? "AM" : "PM"}`;
 }
 
-export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, customerName, customerPhone, startAt, technician, initialTechnicians = [], squareServiceReference = [], onBillSelectionChange, status, busy, checkedOut, squarePayment, onSyncFromSquare, paymentAction, onMarkCheckedOut, walkIn, onCancel, onTechnicianChange, onStatusChange, onSave, onBookingCreated, bookingId, staffNames = ["Jenny", "Melika", "Nana", "Option 1", "Option 2"] }: ServiceEditorProps) {
+export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, customerName, customerPhone, startAt, technician, initialTechnicians = [], squareServiceReference = [], onBillSelectionChange, status, busy, checkedOut, squarePayment, onSyncFromSquare, paymentAction, onMarkCheckedOut, walkIn, onCancel, onTechnicianChange, onStatusChange, onSave, onBookingCreated, bookingId, staffNames = ["Jenny", "Melika", "Nana", "Option 1", "Option 2"], mergeCandidates = [], mergedAppointments = [], mergedInto, onMergeAppointments, onUnmergeAppointment }: ServiceEditorProps) {
   const guestCount = Math.max(1, initialServiceIds.length);
   const [activeGuest, setActiveGuest] = useState(0);
   const [serviceIds, setServiceIds] = useState(() => Array.from({ length: guestCount }, (_, index) => initialServiceIds[index] ?? []));
@@ -100,6 +120,11 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
   const [submitting, setSubmitting] = useState(false);
   const selectionSyncQueue = useRef<Promise<void>>(Promise.resolve());
   const [selectionSyncStatus, setSelectionSyncStatus] = useState<"idle" | "syncing" | "saved" | "error">("idle");
+  const [mergeSelectorOpen, setMergeSelectorOpen] = useState(false);
+  const [selectedMergeIds, setSelectedMergeIds] = useState<string[]>([]);
+  const [mergeBusy, setMergeBusy] = useState(false);
+  const [mergeError, setMergeError] = useState("");
+  const mergeSelectorRef = useRef<HTMLElement>(null);
   const squareOrderId = useSyncExternalStore(subscribeToSquareOrders, () => readSquareOrder(bookingId), () => "");
   const [manualDiscountType, setManualDiscountType] = useState<"FIXED_AMOUNT" | "PERCENTAGE">("FIXED_AMOUNT");
   const [manualDiscountValue, setManualDiscountValue] = useState("");
@@ -155,6 +180,53 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
   const availableSlots = availability.data ?? {};
   const availableTimes = Object.keys(availableSlots).sort();
   const quickDates = upcomingDates(7);
+  useEffect(() => {
+    if (mergeSelectorOpen) mergeSelectorRef.current?.scrollIntoView({ block: "start", behavior: "auto" });
+  }, [mergeSelectorOpen]);
+  const mergeGroupGuestCount = serviceIds.length;
+  const selectedMergeGuests = mergeCandidates.filter((candidate) => selectedMergeIds.includes(candidate.id)).reduce((sum, candidate) => sum + candidate.serviceIds.length, 0);
+  const mergeAction = !walkIn && !checkedOut && !mergedInto && (mergeCandidates.length > 0 || mergedAppointments.length > 0)
+    ? <button className="admin-secondary-button merge-bill-trigger" type="button" aria-expanded={mergeSelectorOpen} onClick={() => { setMergeSelectorOpen((open) => !open); setMergeError(""); }}>Merge Bill / Gộp bill</button>
+    : null;
+
+  function formatMergeTime(value: string) {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto", hour: "numeric", minute: "2-digit" }).format(new Date(value));
+  }
+
+  function candidateServices(candidate: MergeAppointment) {
+    return candidate.serviceIds.flatMap((ids, guestIndex) => ids.map((id) => {
+      const service = allServices.find((item) => item.id === id);
+      return service ? serviceDisplayNameWithAddOn(service, "en", candidate.addOns[guestIndex]?.[id]) : id;
+    })).join(" · ") || "Unmapped service";
+  }
+
+  async function mergeSelectedAppointments() {
+    if (!onMergeAppointments || selectedMergeIds.length === 0 || mergeGroupGuestCount + selectedMergeGuests > MAX_BILL_GUESTS || mergeBusy) return;
+    setMergeBusy(true);
+    setMergeError("");
+    try {
+      await onMergeAppointments(selectedMergeIds);
+      setSelectedMergeIds([]);
+      setMergeSelectorOpen(false);
+    } catch (error) {
+      setMergeError(error instanceof Error ? error.message : "Could not merge these appointments.");
+    } finally {
+      setMergeBusy(false);
+    }
+  }
+
+  async function unmergeAppointment(secondaryBookingId: string) {
+    if (!onUnmergeAppointment || mergeBusy || checkedOut) return;
+    setMergeBusy(true);
+    setMergeError("");
+    try {
+      await onUnmergeAppointment(secondaryBookingId);
+    } catch (error) {
+      setMergeError(error instanceof Error ? error.message : "Could not unmerge this appointment.");
+    } finally {
+      setMergeBusy(false);
+    }
+  }
 
   function chooseSlot(time: string) {
     const free = availableSlots[time] ?? [];
@@ -169,7 +241,7 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
   }
 
   function queueSelectionSync(nextServiceIds: string[][], nextAddOns: Record<string, ServiceAddOnKey>[]) {
-    if (!onBillSelectionChange || squareOrderId || nextServiceIds.some((ids) => ids.length === 0)) return;
+    if (!onBillSelectionChange || squareOrderId || mergedAppointments.length > 0 || Boolean(mergedInto) || nextServiceIds.some((ids) => ids.length === 0)) return;
     setSelectionSyncStatus("syncing");
     selectionSyncQueue.current = selectionSyncQueue.current
       .catch(() => undefined)
@@ -289,6 +361,7 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
           transactionId: `${bookingId}:${guestIndex}`,
           bookingId,
           squareOrderId,
+          mergedBookingIds: mergedAppointments.map((appointment) => appointment.id),
           paymentMethod: checkout.paymentMethod,
           appointmentAt: startAt,
           guest: {
@@ -335,6 +408,34 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
 
   return <AppointmentDrawer open staffNames={staffNames} name={walkIn ? (name || "New walk-in") : customerName || "Appointment"} phone={walkIn ? phone : customerPhone} startAt={startAt} technician={technician} status={status} busy={busy} onClose={onCancel} onTechnicianChange={onTechnicianChange} onStatusChange={onStatusChange}>
     <div className="admin-drawer-services">
+      {mergedInto && <div className="admin-merge-notice" role="status"><strong>Merged appointment</strong><span>This appointment is included in bill {mergedInto.slice(-8)} and cannot be checked out separately.</span></div>}
+      {!mergedInto && mergedAppointments.length > 0 && <section className="admin-merge-summary" aria-labelledby="merged-appointments-title">
+        <div className="admin-merge-heading"><div><span className="admin-drawer-section-label">COMBINED BILL</span><h3 id="merged-appointments-title">Merged appointments</h3></div><span>{mergeGroupGuestCount} / {MAX_BILL_GUESTS} guests</span></div>
+        {mergedAppointments.map((appointment) => <div className="admin-merge-current-row" key={appointment.id}><span><strong>{appointment.customerName || "Guest"}</strong><small>{formatMergeTime(appointment.startAt)} · {appointment.technicians.join(", ") || "Unassigned"}</small></span><b>${appointment.subtotal.toFixed(2)}</b><button type="button" className="admin-merge-unmerge" onClick={() => void unmergeAppointment(appointment.id)} disabled={mergeBusy || checkedOut}>Unmerge</button></div>)}
+        {checkedOut && <p className="admin-merge-locked">Paid bills cannot be unmerged.</p>}
+      </section>}
+      {mergeSelectorOpen && !mergedInto && <section ref={mergeSelectorRef} className="admin-merge-selector" aria-labelledby="merge-selector-title">
+        <div className="admin-merge-heading"><div><span className="admin-drawer-section-label">SAME-DAY APPOINTMENTS</span><h3 id="merge-selector-title">Add to this bill</h3></div><span>{mergeGroupGuestCount + selectedMergeGuests} / {MAX_BILL_GUESTS} guests</span></div>
+        <p className="admin-merge-copy">Select unpaid appointments from this day. Matching guests and overlapping times are highlighted.</p>
+        {mergeCandidates.length === 0 ? <p className="admin-merge-empty">No other eligible appointments are available.</p> : <div className="admin-merge-options">
+          {mergeCandidates.map((candidate) => {
+            const selected = selectedMergeIds.includes(candidate.id);
+            const tooManyGuests = mergeGroupGuestCount + selectedMergeGuests + candidate.serviceIds.length > MAX_BILL_GUESTS;
+            return <label className={`admin-merge-option${candidate.highlightReason ? " is-highlighted" : ""}${selected ? " is-selected" : ""}`} key={candidate.id}>
+              <input type="checkbox" checked={selected} disabled={mergeBusy || (!selected && tooManyGuests)} onChange={(event) => setSelectedMergeIds((current) => event.target.checked ? [...current, candidate.id] : current.filter((id) => id !== candidate.id))} />
+              <span className="admin-merge-option-main"><span className="admin-merge-option-title"><strong>{candidate.customerName || "Guest"}</strong><time>{formatMergeTime(candidate.startAt)}</time></span>
+                <small>{candidate.technicians.join(", ") || "Unassigned"}{candidate.phone ? ` · ${candidate.phone}` : ""}</small>
+                <small>{candidateServices(candidate)}</small>
+                {candidate.highlightReason && <em>{candidate.highlightReason}</em>}
+                {tooManyGuests && !selected && <em>Bill limit: {MAX_BILL_GUESTS} guests</em>}
+              </span><b>${candidate.subtotal.toFixed(2)}</b>
+            </label>;
+          })}
+        </div>}
+        {selectedMergeIds.length > 0 && <div className="admin-merge-estimate"><span>Combined services subtotal<strong>${(subtotal + mergeCandidates.filter((candidate) => selectedMergeIds.includes(candidate.id)).reduce((sum, candidate) => sum + candidate.subtotal, 0)).toFixed(2)}</strong></span><small>Taxes and tip will be recalculated at checkout.</small></div>}
+        {mergeError && <p className="admin-form-error" role="alert">{mergeError}</p>}
+        <div className="admin-merge-actions"><button type="button" className="admin-secondary-button" onClick={() => { setMergeSelectorOpen(false); setSelectedMergeIds([]); }} disabled={mergeBusy}>Cancel</button><button type="button" className="admin-primary-button" onClick={() => void mergeSelectedAppointments()} disabled={mergeBusy || selectedMergeIds.length === 0 || mergeGroupGuestCount + selectedMergeGuests > MAX_BILL_GUESTS}>{mergeBusy ? "Combining…" : `Merge ${selectedMergeIds.length || "selected"} appointment${selectedMergeIds.length === 1 ? "" : "s"}`}</button></div>
+      </section>}
       {walkIn && <div className="admin-booking-mode" role="group" aria-label="Ticket type"><button type="button" aria-pressed={mode === "appointment"} onClick={() => { setMode("appointment"); setValidation(""); }}>Book Appointment (Sync to Square)</button><button type="button" aria-pressed={mode === "walkin"} onClick={() => { setMode("walkin"); setValidation(""); }}>Quick Walk-in</button></div>}
       <div className="admin-drawer-service-heading"><div><span className="admin-drawer-section-label">TICKET</span><h3>Services</h3></div><span>{serviceIds.flat().length} selected</span></div>
       {walkIn && <div className="admin-walkin-fields">
@@ -368,7 +469,7 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
       </div>}
       {walkIn && mode === "appointment" && <label className="admin-search-label">Technician for Guest {activeGuest + 1}<select value={technicians[activeGuest] || "Jenny"} onChange={(event) => setTechnicians((current) => current.map((value, index) => index === activeGuest ? event.target.value : value))}>{staffNames.map((name) => <option key={name}>{name}</option>)}</select></label>}
       <div className="admin-service-tree">
-        <ServiceTree language="en" copy={translations.en} selectedIds={activeIds} selectedAddOns={activeAddOns} onToggleService={toggleService} onToggleAddOn={toggleAddOn} disabled={Boolean(squareOrderId)} />
+        <ServiceTree language="en" copy={translations.en} selectedIds={activeIds} selectedAddOns={activeAddOns} onToggleService={toggleService} onToggleAddOn={toggleAddOn} disabled={Boolean(squareOrderId) || mergedAppointments.length > 0 || Boolean(mergedInto)} />
       </div>
       {activeIds.length > 0 && <div className="admin-selected-services" aria-label={`Selected services for guest ${activeGuest + 1}`}>
         <div className="admin-selected-heading">
@@ -391,12 +492,12 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
               <div className="admin-selected-actions">
                 <label className="admin-selected-custom-price">
                   <span aria-hidden="true">$</span>
-                  <input type="number" inputMode="decimal" min="0" max="99999" step="0.01" value={priceInputs[activeGuest]?.[id] ?? ""} onChange={(event) => changeLinePrice(id, event.target.value)} placeholder={selectedServicePrice(service, activeAddOns[id]).toFixed(2)} disabled={Boolean(squareOrderId)} aria-label={`Custom price for ${label}`} title="Custom price for this appointment only" />
+                  <input type="number" inputMode="decimal" min="0" max="99999" step="0.01" value={priceInputs[activeGuest]?.[id] ?? ""} onChange={(event) => changeLinePrice(id, event.target.value)} placeholder={selectedServicePrice(service, activeAddOns[id]).toFixed(2)} disabled={Boolean(squareOrderId) || mergedAppointments.length > 0 || Boolean(mergedInto)} aria-label={`Custom price for ${label}`} title="Custom price for this appointment only" />
                 </label>
-                {addOn && <button type="button" className={`admin-selected-addon${addOnOn ? " is-on" : ""}`} aria-pressed={addOnOn} onClick={() => toggleAddOn(id)} disabled={Boolean(squareOrderId)}>
+                {addOn && <button type="button" className={`admin-selected-addon${addOnOn ? " is-on" : ""}`} aria-pressed={addOnOn} onClick={() => toggleAddOn(id)} disabled={Boolean(squareOrderId) || mergedAppointments.length > 0 || Boolean(mergedInto)}>
                   {addOnOn ? "−" : "+"} {addOn.nameEn} (+${addOn.priceCad} / +{addOn.durationMinutes} min)
                 </button>}
-                <button type="button" className="admin-selected-remove" onClick={() => toggleService(id)} disabled={Boolean(squareOrderId)} aria-label={`Remove ${label}`}>
+                <button type="button" className="admin-selected-remove" onClick={() => toggleService(id)} disabled={Boolean(squareOrderId) || mergedAppointments.length > 0 || Boolean(mergedInto)} aria-label={`Remove ${label}`}>
                   <span aria-hidden="true">×</span> Remove
                 </button>
               </div>
@@ -419,11 +520,11 @@ export function ServiceEditor({ initialServiceIds, initialAddOns, guestNames, cu
         </label>
       </div>
       {squareOrderId && <p className="admin-square-order-confirmation" role="status"><strong>Square order recorded for this checkout.</strong><span>Square order: {squareOrderId}</span></p>}
-      {paymentAction}
-      <div className="admin-drawer-bill"><BackupBill language="en" date={billDate} time={billTime} selections={serviceIds} serviceAddOns={addOns} priceOverrides={priceOverrideCents} technicians={mode === "appointment" ? technicians.slice(0, serviceIds.length) : Array.from({ length: serviceIds.length }, (_, index) => initialTechnicians[index] || (index === 0 ? technician : "Unassigned"))} customerName={walkIn ? name : customerName} customerPhone={walkIn ? phone : customerPhone} bookingId={bookingId} terminalEnabled={!checkedOut} manualDiscountAmount={manualDiscountAmount} squareServiceReference={squareServiceReference} onBillSelectionChange={handleBillSelectionChange} triggerLabel={checkedOut ? "View receipt" : "Check out / Bill"} onMarkCheckedOut={checkedOut ? undefined : recordCheckout} markCheckedOutLabel="Save checkout & mark paid" squarePayment={squarePayment} onSyncFromSquare={onSyncFromSquare} /></div>
+      {!mergedInto && !mergedAppointments.length && paymentAction}
+      {!mergedInto && <div className="admin-drawer-bill"><BackupBill language="en" date={billDate} time={billTime} selections={serviceIds} serviceAddOns={addOns} priceOverrides={priceOverrideCents} technicians={mode === "appointment" ? technicians.slice(0, serviceIds.length) : Array.from({ length: serviceIds.length }, (_, index) => initialTechnicians[index] || (index === 0 ? technician : "Unassigned"))} guestNames={guestNames} customerName={walkIn ? name : customerName} customerPhone={walkIn ? phone : customerPhone} bookingId={bookingId} terminalEnabled={!checkedOut} manualDiscountAmount={manualDiscountAmount} squareServiceReference={squareServiceReference} onBillSelectionChange={mergedAppointments.length ? undefined : handleBillSelectionChange} triggerLabel={checkedOut ? "View receipt" : "Check out / Bill"} mergeAction={mergeAction} onMarkCheckedOut={checkedOut ? undefined : recordCheckout} markCheckedOutLabel="Save checkout & mark paid" squarePayment={squarePayment} onSyncFromSquare={onSyncFromSquare} /></div>}
       <div className="admin-drawer-footer">
-        <button className="admin-secondary-button" type="button" onClick={onCancel} disabled={submitting}>Cancel</button>
-        <button className="admin-primary-button" type="button" onClick={save} disabled={submitting}>{submitting ? "Syncing to Square…" : walkIn && mode === "appointment" ? "Book appointment" : walkIn ? "Create ticket" : "Save services"}</button>
+        <button className="admin-secondary-button" type="button" onClick={onCancel} disabled={submitting}>Close</button>
+        {!mergedInto && !mergedAppointments.length && <button className="admin-primary-button" type="button" onClick={save} disabled={submitting}>{submitting ? "Syncing to Square…" : walkIn && mode === "appointment" ? "Book appointment" : walkIn ? "Create ticket" : "Save services"}</button>}
       </div>
     </div>
   </AppointmentDrawer>;

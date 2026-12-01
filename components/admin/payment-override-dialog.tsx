@@ -16,6 +16,7 @@ export type PaymentOverrideTarget = {
   technicians?: string[];
   selections?: string[][];
   addOns?: Record<string, ServiceAddOnKey>[];
+  mergedBookingIds?: string[];
 };
 
 type Props = { target: PaymentOverrideTarget; staffNames: string[]; onClose: () => void; onSaved: (paid: boolean) => void };
@@ -88,7 +89,7 @@ function PaymentForm({ target, staffNames, records, onClose, onSaved }: Props & 
       const response = await fetch("/api/admin/payments", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bookingId: target.bookingId, status: paid ? "paid" : "unpaid", paymentMethod: method, tipAmount, squareOrderId: orderId.trim(), appointmentAt: target.startAt, technicians, guests: records.length > 0 ? undefined : guests }),
+        body: JSON.stringify({ bookingId: target.bookingId, status: paid ? "paid" : "unpaid", paymentMethod: method, tipAmount, squareOrderId: orderId.trim(), appointmentAt: target.startAt, technicians, mergedBookingIds: target.mergedBookingIds ?? [], guests: records.length > 0 ? undefined : guests }),
       });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || "Could not save payment.");
