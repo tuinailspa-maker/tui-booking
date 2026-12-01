@@ -35,7 +35,14 @@ function draftGuests(target: PaymentOverrideTarget) {
     guestIndex,
     guestName: target.guestNames?.[guestIndex] || (guestIndex === 0 ? target.title : `Guest ${guestIndex + 1}`),
     technician: target.technicians?.[guestIndex] || "Unassigned",
-    services: lines.map((line) => ({ name: line.addOnNameEn ? `${line.nameEn} + ${line.addOnNameEn}` : line.nameEn, amount: line.priceCents / 100 })),
+    services: lines.map((line) => {
+      const modifierAmount = line.addOnPriceCents > 0 && line.priceCents >= line.addOnPriceCents ? line.addOnPriceCents : 0;
+      return {
+        name: line.nameEn,
+        amount: (line.priceCents - modifierAmount) / 100,
+        ...(modifierAmount > 0 && line.addOnNameEn ? { modifiers: [{ name: line.addOnNameEn, amount: modifierAmount / 100 }] } : {}),
+      };
+    }),
     serviceSubtotal: (bill.guestSubtotalCents[guestIndex] ?? 0) / 100,
   }));
 }

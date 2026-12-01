@@ -26,7 +26,7 @@ type SquareBooking = {
   appointment_segments?: { duration_minutes?: number; team_member_id?: string; service_variation_id?: string }[];
 };
 type SquareCustomer = { given_name?: string; family_name?: string; phone_number?: string };
-type SquareCatalogItem = { item_data?: { name?: string; variations?: { id: string; item_variation_data?: { name?: string } }[] } };
+type SquareCatalogItem = { item_data?: { name?: string; variations?: { id: string; item_variation_data?: { name?: string; price_money?: { amount?: number } } }[] } };
 
 type ServiceSelection = { serviceIds: string[]; addOns: Record<string, ServiceAddOnKey> };
 
@@ -52,43 +52,33 @@ function nextDate(date: string) {
   return `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}-${String(next.getUTCDate()).padStart(2, "0")}`;
 }
 
-function parseSellerNote(note: string | undefined): ServiceSelection {
-  if (note?.includes(NO_SERVICE_MARKER)) return { serviceIds: [], addOns: {} };
-  const match = note?.match(/Services:\s*([\s\S]+?)(?:\. Guest subtotal|\. Combo discount:|$)/);
-  const serviceIds: string[] = [];
-  const addOns: Record<string, ServiceAddOnKey> = {};
-  if (!match) return { serviceIds, addOns };
-
-  for (const rawLine of match[1].split(/;\s*/)) {
-    const label = rawLine.split(/\s+—\s+\$/)[0]?.trim();
-    if (!label) continue;
-    const found = allServices.flatMap((service) => {
-      const keys: (ServiceAddOnKey | undefined)[] = service.addOn ? [undefined, service.addOn.key] : [undefined];
-      return keys.map((addOnKey) => ({ service, addOnKey, label: serviceDisplayNameWithAddOn(service, "en", addOnKey) }));
-    }).find((item) => item.label === label);
-    if (found) {
-      serviceIds.push(found.service.id);
-      if (found.addOnKey) addOns[found.service.id] = found.addOnKey;
-    }
-  }
-  return { serviceIds, addOns };
-}
-
-function parseCatalogVariation(name: string): ServiceSelection {
+function parseCatalogVariation(name: string, priceCents?: number): ServiceSelection {
   const normalizedName = normalize(name);
   if (!normalizedName) return { serviceIds: [], addOns: {} };
   const exactNameMatches = allServices.filter((service) => normalize(service.nameEn) === normalizedName);
+  const exactPriceMatches = exactNameMatches.filter((service) => priceCents === Math.round(service.priceCad * 100));
+  if (exactPriceMatches.length === 1) return { serviceIds: [exactPriceMatches[0].id], addOns: {} };
   if (exactNameMatches.length === 1) return { serviceIds: [exactNameMatches[0].id], addOns: {} };
   const paddedName = ` ${normalizedName} `;
   const nameMatches = allServices.filter((service) => paddedName.includes(` ${normalize(service.nameEn)} `));
   const longestAliasLength = Math.max(0, ...nameMatches.map((service) => normalize(service.nameEn).length));
   const longestAliases = nameMatches.filter((service) => normalize(service.nameEn).length === longestAliasLength);
-  if (longestAliases.length === 1) return { serviceIds: [longestAliases[0].id], addOns: {} };
+  const pricedAliases = longestAliases.filter((service) => priceCents === Math.round(service.priceCad * 100));
+  const serviceMatch = pricedAliases.length === 1 ? pricedAliases[0] : longestAliases.length === 1 ? longestAliases[0] : undefined;
+  if (serviceMatch) return { serviceIds: [serviceMatch.id], addOns: {} };
   const candidates = allServices.flatMap((service) => {
     const keys: (ServiceAddOnKey | undefined)[] = service.addOn ? [undefined, service.addOn.key] : [undefined];
-    return keys.map((addOnKey) => ({ service, addOnKey, label: normalize(serviceDisplayNameWithAddOn(service, "en", addOnKey)) }));
+    return keys.map((addOnKey) => ({
+      service,
+      addOnKey,
+      priceCents: Math.round((addOnKey ? service.addOn!.priceCad : service.priceCad) * 100),
+      label: normalize(serviceDisplayNameWithAddOn(service, "en", addOnKey)),
+    }));
   }).filter((candidate) => candidate.label && normalizedName.includes(candidate.label));
-  const candidate = candidates.sort((left, right) => right.label.length - left.label.length)[0];
+  const longestLabel = Math.max(0, ...candidates.map((candidate) => candidate.label.length));
+  const longestCandidates = candidates.filter((candidate) => candidate.label.length === longestLabel);
+  const pricedCandidates = longestCandidates.filter((candidate) => candidate.priceCents === priceCents);
+  const candidate = pricedCandidates.length === 1 ? pricedCandidates[0] : longestCandidates.length === 1 ? longestCandidates[0] : undefined;
   if (!candidate) return { serviceIds: [], addOns: {} };
   return { serviceIds: [candidate.service.id], addOns: candidate.addOnKey ? { [candidate.service.id]: candidate.addOnKey } : {} };
 }
@@ -170,9 +160,11 @@ export async function GET(request: Request) {
 
     const variationIndex = await extendVariationIndex(await loadVariationIndex(), segmentVariationIds(squareBookings));
     const resolvedSelections = new Map(squareBookings.map((booking) => [booking.id, resolveBookingSelection(booking, variationIndex)]));
-    const variationNames = new Map<string, string>();
+    const variationNames = new Map<string, { name: string; priceCents?: number }>();
     const hasUnparsedCatalogServices = squareBookings.some((booking) =>
-      !booking.seller_note?.includes(NO_SERVICE_MARKER) && (resolvedSelections.get(booking.id)?.serviceIds.length ?? 0) === 0 && booking.appointment_segments?.some((segment) => segment.service_variation_id),
+      !booking.seller_note?.includes(NO_SERVICE_MARKER) && booking.appointment_segments?.some((segment) =>
+        segment.service_variation_id && !variationIndex.byVariationId.has(segment.service_variation_id),
+      ),
     );
     if (hasUnparsedCatalogServices) {
       try {
@@ -183,7 +175,10 @@ export async function GET(request: Request) {
           const catalog = await squareRequest<{ objects?: SquareCatalogItem[]; cursor?: string }>(`/catalog/list?${query}`);
           for (const item of catalog.objects ?? []) {
             for (const variation of item.item_data?.variations ?? []) {
-              variationNames.set(variation.id, `${item.item_data?.name ?? ""} ${variation.item_variation_data?.name ?? ""}`);
+              variationNames.set(variation.id, {
+                name: `${item.item_data?.name ?? ""} ${variation.item_variation_data?.name ?? ""}`,
+                priceCents: variation.item_variation_data?.price_money?.amount,
+              });
             }
           }
           cursor = catalog.cursor;
@@ -198,15 +193,19 @@ export async function GET(request: Request) {
       const technicians = Array.from(new Set(segments.map((segment) => segment.team_member_id ? staffNameById.get(segment.team_member_id) : undefined)
         .filter((name): name is string => Boolean(name))));
       const parsed = resolvedSelections.get(booking.id) ?? { serviceIds: [], addOns: {} };
-      const segmentSelections = booking.seller_note?.includes(NO_SERVICE_MARKER) ? [] : segments.flatMap((segment) => segment.service_variation_id
-        ? [parseCatalogVariation(variationNames.get(segment.service_variation_id) ?? "")]
-        : []);
-      const serviceSelection = parsed.serviceIds.length > 0
-        ? parsed
-        : {
-          serviceIds: segmentSelections.flatMap((selection) => selection.serviceIds),
-          addOns: Object.assign({}, ...segmentSelections.map((selection) => selection.addOns)),
-        };
+      const segmentSelections = booking.seller_note?.includes(NO_SERVICE_MARKER) ? [] : segments.flatMap((segment) =>
+        segment.service_variation_id && !variationIndex.byVariationId.has(segment.service_variation_id)
+          ? [parseCatalogVariation(
+            variationNames.get(segment.service_variation_id)?.name ?? "",
+            variationNames.get(segment.service_variation_id)?.priceCents,
+          )]
+          : [],
+      );
+      const serviceSelection = {
+        serviceIds: [...parsed.serviceIds, ...segmentSelections.flatMap((selection) => selection.serviceIds)
+          .filter((serviceId, index, ids) => !parsed.serviceIds.includes(serviceId) && ids.indexOf(serviceId) === index)],
+        addOns: Object.assign({}, ...segmentSelections.map((selection) => selection.addOns), parsed.addOns),
+      };
       const customer = booking.customer_id ? customerById.get(booking.customer_id) : null;
       const fullName = [customer?.given_name, customer?.family_name].filter(Boolean).join(" ");
       const groupMarker = booking.seller_note?.match(/Booking request ([^,]+), guest (\d+)\/(\d+)/);
