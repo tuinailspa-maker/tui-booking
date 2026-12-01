@@ -42,22 +42,22 @@ export type ServiceNode = ServiceBranch | ServiceLeaf;
 
 const branch = (id: string, nameEn: string, nameFr: string, children: ServiceNode[], noteEn?: string, noteFr?: string): ServiceBranch => ({ type: "branch", id, nameEn, nameFr, children, ...(noteEn ? { noteEn } : {}), ...(noteFr ? { noteFr } : {}) });
 const service = (id: string, nameEn: string, nameFr: string, price: number, durationMinutes: number, priceLabel?: string, addOn?: ServiceAddOn): ServiceLeaf => ({ type: "service", id, name: nameEn, nameEn, nameFr, price, priceCad: price, durationMinutes, ...(priceLabel ? { priceLabel } : {}), ...(addOn ? { addOn } : {}) });
-/** Every surcharge toggle adds this much time on top of the variation's base duration. */
+/** Default surcharge duration; the calcium gel surcharge is 10 minutes. */
 export const SURCHARGE_EXTRA_MINUTES = 15;
 
-const surcharge = (key: ServiceAddOnKey, nameEn: string, nameFr: string, basePrice: number, priceCad: number): ServiceAddOn => ({
+const surcharge = (key: ServiceAddOnKey, nameEn: string, nameFr: string, basePrice: number, priceCad: number, durationMinutes = SURCHARGE_EXTRA_MINUTES): ServiceAddOn => ({
   key,
   nameEn,
   nameFr,
   priceCad,
-  labelEn: `${nameEn}, $${basePrice + priceCad} (+$${priceCad} · +${SURCHARGE_EXTRA_MINUTES} min)`,
-  labelFr: `${nameFr}, ${basePrice + priceCad} $ (+${priceCad} $ · +${SURCHARGE_EXTRA_MINUTES} min)`,
-  durationMinutes: SURCHARGE_EXTRA_MINUTES,
+  labelEn: `${nameEn}, $${basePrice + priceCad} (+$${priceCad} · +${durationMinutes} min)`,
+  labelFr: `${nameFr}, ${basePrice + priceCad} $ (+${priceCad} $ · +${durationMinutes} min)`,
+  durationMinutes,
 });
 const lengthMlAddOn = (basePrice: number) => surcharge("length-ml", "M/L", "M/L", basePrice, 10);
 const overThreeWeeksAddOn = (basePrice: number) => surcharge("over-3-weeks", "If nails over 3 weeks", "Ongles de plus de 3 semaines", basePrice, 5);
 const extraCallusRemoverAddOn = (basePrice: number) => surcharge("extra-callus-remover", "Extra callus remover", "Soin anti-callosités supplémentaire", basePrice, 20);
-const extraCalciumGelAddOn = (basePrice: number) => surcharge("extra-calcium-gel", "Extra Strong Calcium gel", "Gel calcium extra-fort", basePrice, 5);
+const extraCalciumGelAddOn = (basePrice: number) => surcharge("extra-calcium-gel", "Extra Strong Calcium gel", "Gel calcium extra-fort", basePrice, 5, 10);
 
 export const serviceTree: ServiceBranch[] = [
   branch("hands", "Hands", "Mains", [
@@ -121,7 +121,7 @@ export const serviceTree: ServiceBranch[] = [
       ]),
       service("treatment-collagen", "Collagen", "Collagène", 10, 10),
       service("treatment-extra-callus-remover-heels", "Extra Callus Remover Heels", "Callosités talons", 20, 15),
-      service("treatment-extra-calcium-strong-gel", "Extra Calcium Strong Gel", "Supplément Gel Calcium Renforcé", 5, 15),
+      service("treatment-extra-calcium-strong-gel", "Extra Calcium Strong Gel", "Supplément Gel Calcium Renforcé", 5, 10),
       service("treatment-exfoliating-dry-skin-care", "Exfoliating & Dry-Skin Care", "Soin exfoliant peaux sèches", 20, 15),
     ]),
     branch("add-on", "Add-on", "Supplément", [
