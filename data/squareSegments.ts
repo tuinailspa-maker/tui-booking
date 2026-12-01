@@ -46,17 +46,14 @@ export function buildGuestSegments(
     }
     const requestedAddOnMinutes = line.addOnKey && service.addOn ? service.addOn.durationMinutes : 0;
     const surcharge = line.addOnKey ? live.get(surchargeLinkKey(line.serviceId, line.addOnKey)) : undefined;
-    if (line.addOnKey && service.addOn) {
-      if (variation.priceCents !== line.basePriceCents) {
-        throw new SegmentMappingError("SERVICE_PRICE_MISMATCH", line.serviceId, `Square's base price for "${line.nameEn}" does not match the salon menu. Sync the Square catalog before booking this add-on.`);
-      }
-      if (!surcharge) {
-        throw new SegmentMappingError("SURCHARGE_VARIATION_NOT_FOUND", surchargeLinkKey(line.serviceId, line.addOnKey), `Square has no bookable variation for the ${service.addOn.nameEn} add-on. Sync the Square catalog before booking this add-on.`);
-      }
-      if (surcharge.priceCents !== line.addOnPriceCents) {
-        throw new SegmentMappingError("SURCHARGE_PRICE_MISMATCH", surchargeLinkKey(line.serviceId, line.addOnKey), `Square's ${service.addOn.nameEn} price does not match the salon menu. Sync the Square catalog before booking this add-on.`);
-      }
+    if (line.addOnKey && service.addOn && variation.priceCents !== line.basePriceCents) {
+      throw new SegmentMappingError("SERVICE_PRICE_MISMATCH", line.serviceId, `Square's base price for "${line.nameEn}" does not match the salon menu. Sync the Square catalog before booking this add-on.`);
     }
+    if (line.addOnKey && service.addOn && surcharge && surcharge.priceCents !== line.addOnPriceCents) {
+      throw new SegmentMappingError("SURCHARGE_PRICE_MISMATCH", surchargeLinkKey(line.serviceId, line.addOnKey), `Square's ${service.addOn.nameEn} price does not match the salon menu. Sync the Square catalog before booking this add-on.`);
+    }
+    // Optional surcharge variations are not required for an appointment: preserve the add-on's
+    // full duration on the base service segment. The seller note retains the add-on and its price.
     const addOnMinutes = surcharge ? requestedAddOnMinutes : 0;
     segments.push({ duration_minutes: line.durationMinutes - addOnMinutes, service_variation_id: variation.variationId, service_variation_version: variation.version, team_member_id: teamMemberId });
     if (line.addOnKey && surcharge) {
