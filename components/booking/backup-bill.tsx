@@ -733,8 +733,8 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
     };
   }
 
-  async function sendToSquarePos() {
-    if (!bookingId || posOrderId || posOrderBusy || checkoutBusy) return;
+  async function sendToSquarePos(force = false) {
+    if (!bookingId || (!force && posOrderId) || posOrderBusy || checkoutBusy) return;
     if (grandTotal <= 0) {
       setCheckoutError("The bill total must be greater than $0.00.");
       return;
@@ -756,15 +756,22 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
         signal: AbortSignal.timeout(30_000),
       });
       const result: unknown = await response.json().catch(() => null);
-      if (!response.ok || !result || typeof result !== "object" || !("orderId" in result) || typeof result.orderId !== "string") {
-        const message = result && typeof result === "object" && "error" in result && typeof result.error === "string"
-          ? result.error
-          : "Could not send this order to Square POS.";
-        throw new Error(message);
+      const payload = result && typeof result === "object" ? result as Record<string, unknown> : null;
+      const squareOrder = payload?.order && typeof payload.order === "object" ? payload.order as Record<string, unknown> : null;
+      const orderId = typeof squareOrder?.id === "string" ? squareOrder.id : typeof payload?.orderId === "string" ? payload.orderId : null;
+      const orderLocationId = typeof squareOrder?.location_id === "string" ? squareOrder.location_id : typeof payload?.locationId === "string" ? payload.locationId : null;
+      if (!response.ok || !orderId) {
+        const message = typeof payload?.error === "string" ? payload.error : "Could not send this order to Square POS.";
+        const details = Array.isArray(payload?.errors) ? payload.errors.flatMap((entry) => {
+          if (!entry || typeof entry !== "object") return [];
+          const error = entry as Record<string, unknown>;
+          return [[error.code, error.detail, error.field].filter((part) => typeof part === "string" && part).join(" · ")];
+        }).filter(Boolean).join("; ") : "";
+        throw new Error([message, details, typeof payload?.locationId === "string" ? `Location: ${payload.locationId}` : ""].filter(Boolean).join(" — "));
       }
-      window.sessionStorage.setItem(`tui-square-order:${bookingId}`, result.orderId);
+      window.sessionStorage.setItem(`tui-square-order:${bookingId}`, orderId);
       window.dispatchEvent(new Event("tui-square-order-change"));
-      setPosOrderStatus(`Square POS order created. Order: ${result.orderId}`);
+      setPosOrderStatus(`Square POS order created. Order: ${orderId} · Location: ${orderLocationId ?? "not returned"}`);
     } catch (error) {
       setCheckoutError(error instanceof Error ? error.message : "Could not send this order to Square POS.");
     } finally {
@@ -1043,7 +1050,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
               <button className="button button-primary" type="button" onClick={print58mm}>{text.printStar}</button>
               <button className="button button-back" type="button" onClick={printInBrowser}>{text.print}</button>
               <button className="button button-primary" type="button" onClick={() => void (terminalEnabled ? sendToSquareTerminal() : sendToSquareCheckout())} disabled={checkoutBusy || posOrderBusy || (terminalEnabled && paymentMethod === "Cash") || terminalStatus === "COMPLETED"}>{checkoutBusy ? terminalStatus === "CONNECTING" ? "Connecting to Square Terminal…" : terminalStatus ? "Waiting on Square Terminal…" : "Working…" : terminalStatus === "COMPLETED" ? "Payment completed on Terminal" : terminalEnabled ? "Send Order to Square Terminal" : "Send Order to Square Checkout"}</button>
-              <button className="button button-primary" type="button" onClick={() => void sendToSquarePos()} disabled={!bookingId || checkoutBusy || posOrderBusy || Boolean(posOrderId)}>{posOrderBusy ? "Sending to Square POS…" : posOrderId ? "Square order already linked" : "Send to Square POS"}</button>
+              <button className="button button-primary" type="button" onClick={() => void sendToSquarePos(Boolean(posOrderId))} disabled={!bookingId || checkoutBusy || posOrderBusy}>{posOrderBusy ? "Sending to Square POS…" : posOrderId ? "Create fresh Square POS order" : "Send to Square POS"}</button>
               {onSyncFromSquare && <button className="button button-back" type="button" onClick={() => void syncFromSquare()} disabled={squareSyncBusy}>{squareSyncBusy ? "Syncing…" : "Sync from Square"}</button>}
               <button className="bill-close" type="button" onClick={closeBill} aria-label={text.close}>×</button>
             </div>
