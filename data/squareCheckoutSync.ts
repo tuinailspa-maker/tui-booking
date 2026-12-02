@@ -57,7 +57,7 @@ type SquareOrder = {
   }[];
   taxes?: { percentage?: string; applied_money?: SquareMoney }[];
   service_charges?: { name?: string; applied_money?: SquareMoney; total_money?: SquareMoney }[];
-  tenders?: { type?: string; customer_id?: string; tip_money?: SquareMoney; card_details?: { card?: { card_brand?: string; last_4?: string } } }[];
+  tenders?: { type?: string; customer_id?: string; tip_money?: SquareMoney; card_details?: { entry_method?: string; card?: { card_brand?: string; last_4?: string } } }[];
   total_money?: SquareMoney;
   total_tax_money?: SquareMoney;
   total_tip_money?: SquareMoney;
@@ -350,7 +350,7 @@ export type SquarePaymentRecord = {
   team_member_id?: string;
   created_at?: string;
   tip_money?: SquareMoney;
-  card_details?: unknown;
+  card_details?: { entry_method?: string; card?: { card_brand?: string; last_4?: string } };
 };
 
 export const WALK_IN_BOOKING_PREFIX = "square-walkin:";
@@ -564,7 +564,7 @@ function orderReportServices(order: SquareOrder, index: VariationIndex, guestInd
 }
 
 /** Pass the summed payment tip_money when known; it is Square's exact tip for the sale. */
-function summarizeOrder(order: SquareOrder, paymentTipCents?: number): SquarePaymentSummary {
+function summarizeOrder(order: SquareOrder, paymentTipCents?: number, paymentRecords: SquarePaymentRecord[] = [], savedCard?: { cardBrand?: string | null; cardLast4?: string | null; cardEntryMethod?: string | null }): SquarePaymentSummary {
   const totalCents = amountOf(order.total_money);
   const taxTotalCents = amountOf(order.total_tax_money);
   const tipChargeCents = (order.service_charges ?? [])
@@ -581,13 +581,20 @@ function summarizeOrder(order: SquareOrder, paymentTipCents?: number): SquarePay
   let tvqCents = tpsApplied && tvqApplied ? amountOf(tvqApplied) : taxCents(subtotalCents).tvqCents;
   if (tpsCents + tvqCents !== taxTotalCents) tvqCents = Math.max(0, taxTotalCents - tpsCents);
   const tenderTypes = new Set((order.tenders ?? []).map((tender) => tender.type));
-  const cardTender = (order.tenders ?? []).find((tender) => tender.card_details?.card)?.card_details?.card;
+  const paymentCardDetails = paymentRecords.find((payment) => payment.card_details)?.card_details;
+  const tenderCardDetails = (order.tenders ?? []).find((tender) => tender.card_details)?.card_details;
+  const cardDetails = paymentCardDetails ?? tenderCardDetails;
+  const card = cardDetails?.card ?? tenderCardDetails?.card;
+  const cardBrand = card?.card_brand ?? tenderCardDetails?.card?.card_brand ?? savedCard?.cardBrand ?? undefined;
+  const cardLast4 = card?.last_4 ?? tenderCardDetails?.card?.last_4 ?? savedCard?.cardLast4 ?? undefined;
+  const cardEntryMethod = cardDetails?.entry_method ?? tenderCardDetails?.entry_method ?? savedCard?.cardEntryMethod ?? undefined;
   return {
     orderId: order.id,
     paidAt: order.closed_at ?? order.updated_at ?? order.created_at ?? new Date().toISOString(),
     paymentMethod: tenderTypes.has("CASH") && !tenderTypes.has("CARD") ? "Cash" : "Card",
-    ...(cardTender?.card_brand ? { cardBrand: cardTender.card_brand } : {}),
-    ...(cardTender?.last_4 ? { cardLast4: cardTender.last_4 } : {}),
+    ...(cardBrand ? { cardBrand } : {}),
+    ...(cardLast4 ? { cardLast4 } : {}),
+    ...(cardEntryMethod ? { cardEntryMethod } : {}),
     subtotalCents,
     discountCents: amountOf(order.total_discount_money),
     tpsCents,
@@ -707,7 +714,12 @@ export async function reconcileSquareCheckouts(
   const results = new Map<string, ReconciledCheckout>();
   if (groups.length === 0 && !options.walkInWindow) return results;
   const searchTo = new Date(Math.min(ordersTo.getTime(), Date.now() + 60_000));
-  const [searchedOrders, payments] = await Promise.all([searchCompletedOrders(ordersFrom, searchTo), listCompletedPayments(ordersFrom, searchTo)]);
+  const [searchedOrders, listedPayments] = await Promise.all([searchCompletedOrders(ordersFrom, searchTo), listCompletedPayments(ordersFrom, searchTo)]);
+  const paymentsById = new Map(listedPayments.map((payment) => [payment.id, payment]));
+  if (options.eventPayment?.status === "COMPLETED" && options.eventPayment.order_id) {
+    paymentsById.set(options.eventPayment.id, options.eventPayment);
+  }
+  const payments = [...paymentsById.values()];
   const paymentsByOrder = new Map<string, SquarePaymentRecord[]>();
   for (const payment of payments) {
     if (payment.order_id) paymentsByOrder.set(payment.order_id, [...(paymentsByOrder.get(payment.order_id) ?? []), payment]);
@@ -786,7 +798,8 @@ export async function reconcileSquareCheckouts(
     // A checkout saved in /admin (cash, or linked to another order) wins over a customer or amount guess.
     if (!match.byReference && bookingRows.length > 0 && bookingRows.every((row) => row.squareOrderId !== match.order.id)) continue;
 
-    const payment = summarizeOrder(match.order, paymentTip(match.order));
+    const savedCard = bookingRows.find((row) => row.guestIndex === 0) ?? bookingRows[0];
+    const payment = summarizeOrder(match.order, paymentTip(match.order), paymentsByOrder.get(match.order.id) ?? [], savedCard);
     if (bookingRows.length > 0 && bookingRows.every((row) => row.squareOrderId === match.order.id)) {
       const selections = group.bookings.map((booking) => resolveBookingSelection(booking, index));
       results.set(group.primaryId, {
@@ -843,6 +856,9 @@ export async function reconcileSquareCheckouts(
         serviceSubtotal: toAmount(subtotalShares[guestIndex] ?? 0),
         tipAmount: toAmount(tipShares[guestIndex] ?? 0),
         paymentMethod: payment.paymentMethod,
+        cardBrand: payment.cardBrand ?? null,
+        cardLast4: payment.cardLast4 ?? null,
+        cardEntryMethod: payment.cardEntryMethod ?? null,
         squareOrderId: payment.orderId,
         squareTipAmount: toAmount(tipShares[guestIndex] ?? 0),
         discountAmount: toAmount(Math.max(0, (allocationWeights[guestIndex] ?? 0) - (subtotalShares[guestIndex] ?? 0))),
@@ -855,6 +871,9 @@ export async function reconcileSquareCheckouts(
         && Number(current.serviceSubtotal) === Number(record.serviceSubtotal)
         && Number(current.tipAmount) === Number(record.tipAmount)
         && current.paymentMethod === record.paymentMethod
+        && current.cardBrand === record.cardBrand
+        && current.cardLast4 === record.cardLast4
+        && current.cardEntryMethod === record.cardEntryMethod
         && JSON.stringify(current.services) === JSON.stringify(record.services);
       if (unchanged) continue;
       const { id: _id, userId: _userId, bookingId: _bookingId, guestIndex: _guestIndex, ...changes } = record;
@@ -902,9 +921,9 @@ export async function reconcileSquareCheckouts(
     ));
     for (const order of walkInOrders) {
       const orderPayments = paymentsByOrder.get(order.id) ?? [];
-      const payment = summarizeOrder(order, paymentTip(order));
       const bookingId = walkInBookingId(order.id);
       const current = existingWalkIns.find((row) => row.bookingId === bookingId);
+      const payment = summarizeOrder(order, paymentTip(order), orderPayments, current);
       const technicianId = orderPayments.find((item) => item.team_member_id)?.team_member_id;
       const squareTechnician = technicianId ? staffNameById.get(technicianId) : undefined;
       const transactedAt = new Date(order.closed_at ?? orderPayments[0]?.created_at ?? order.created_at ?? Date.now());
@@ -923,6 +942,9 @@ export async function reconcileSquareCheckouts(
         serviceSubtotal: toAmount(payment.subtotalCents),
         tipAmount: toAmount(payment.tipCents),
         paymentMethod: payment.paymentMethod,
+        cardBrand: payment.cardBrand ?? null,
+        cardLast4: payment.cardLast4 ?? null,
+        cardEntryMethod: payment.cardEntryMethod ?? null,
         squareOrderId: order.id,
         squareTipAmount: toAmount(payment.tipCents),
         discountAmount: toAmount(payment.discountCents),
@@ -941,13 +963,13 @@ export async function reconcileSquareCheckouts(
 }
 
 export type ReconcileStats = { cardPayments: number; matched: number; walkIns: number };
-type ReconcileOptions = { walkInWindow?: { start: Date; end: Date }; stats?: ReconcileStats };
+type ReconcileOptions = { walkInWindow?: { start: Date; end: Date }; stats?: ReconcileStats; eventPayment?: SquarePaymentRecord };
 
 /**
  * Re-reads one business day (America/Toronto) from Square — bookings, completed orders and v2/payments —
  * and reconciles its checkouts into Neon. Unmatched card payments become walk-in records.
  */
-export async function syncSquareDate(date: string, { walkIns = true }: { walkIns?: boolean } = {}) {
+export async function syncSquareDate(date: string, { walkIns = true, eventPayment }: { walkIns?: boolean; eventPayment?: SquarePaymentRecord } = {}) {
   const [bookings, roster, index] = await Promise.all([fetchDayBookings(date), getStaffRoster(ADMIN_LOCATION_ID), loadVariationIndex()]);
   const dayStart = torontoMidnightUtc(date);
   const dayEnd = torontoMidnightUtc(nextDate(date));
@@ -958,7 +980,7 @@ export async function syncSquareDate(date: string, { walkIns = true }: { walkIns
     new Map(roster.map((member) => [member.teamMemberId, member.name])),
     new Date(dayStart.getTime() - EARLY_CHECKOUT_WINDOW_MS),
     new Date(dayEnd.getTime() + LATE_CHECKOUT_WINDOW_MS),
-    { walkInWindow: walkIns ? { start: dayStart, end: dayEnd } : undefined, stats },
+    { walkInWindow: walkIns ? { start: dayStart, end: dayEnd } : undefined, stats, eventPayment },
   );
   stats.matched = reconciled.size;
   return { reconciled, stats };
@@ -993,7 +1015,7 @@ export async function reconcileMergedSquareOrder(orderId: string, eventPayment?:
   if (payments.length === 0 && order.state !== "COMPLETED") return false;
 
   const tipFromPayments = payments.length ? payments.reduce((sum, payment) => sum + amountOf(payment.tip_money), 0) : undefined;
-  const payment = summarizeOrder(order, tipFromPayments);
+  const payment = summarizeOrder(order, tipFromPayments, payments);
   const index = await extendVariationIndex(await loadVariationIndex(), (order.line_items ?? []).flatMap((item) => [
     ...(item.catalog_object_id ? [item.catalog_object_id] : []),
     ...(item.modifiers ?? []).flatMap((modifier) => modifier.catalog_object_id ? [modifier.catalog_object_id] : []),
@@ -1043,6 +1065,9 @@ export async function reconcileMergedSquareOrder(orderId: string, eventPayment?:
       serviceSubtotal: toAmount(subtotalShares[guestIndex] ?? 0),
       tipAmount: toAmount(tipShares[guestIndex] ?? 0),
       paymentMethod,
+      cardBrand: payment.cardBrand ?? null,
+      cardLast4: payment.cardLast4 ?? null,
+      cardEntryMethod: payment.cardEntryMethod ?? null,
       squareOrderId: orderId,
       squareTipAmount: toAmount(tipShares[guestIndex] ?? 0),
       discountAmount: toAmount(discountShares[guestIndex] ?? 0),
@@ -1060,6 +1085,9 @@ export async function reconcileMergedSquareOrder(orderId: string, eventPayment?:
         serviceSubtotal: record.serviceSubtotal,
         tipAmount: record.tipAmount,
         paymentMethod: record.paymentMethod,
+        cardBrand: record.cardBrand,
+        cardLast4: record.cardLast4,
+        cardEntryMethod: record.cardEntryMethod,
         squareOrderId: record.squareOrderId,
         squareTipAmount: record.squareTipAmount,
         discountAmount: record.discountAmount,

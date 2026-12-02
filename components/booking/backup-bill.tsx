@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNod
 import { openAppUrl, printReturnUrl } from "@/lib/print-return";
 import { billRequestPayload, calculateBill, centsToDollars, TIP_CHOICES, type BillInput, type TipChoice } from "@/data/billing";
 import { selectedServiceDuration, selectedServicePrice, serviceById, serviceDisplayName, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
-import type { SquarePaymentSummary } from "@/data/squarePayment";
+import { formatSquarePaymentLabel, type SquarePaymentSummary } from "@/data/squarePayment";
 import type { Language } from "./copy";
 
 type BackupBillProps = {
@@ -922,12 +922,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
   }
 
   const receiptPaymentLabel = (() => {
-    if (squarePayment) {
-      if (squarePayment.paymentMethod === "Cash") return "Cash / Comptant";
-      const brand = squarePayment.cardBrand ? squarePayment.cardBrand.replaceAll("_", " ") : "";
-      const last4 = squarePayment.cardLast4 ? `•••• ${squarePayment.cardLast4}` : "";
-      return [brand, last4].filter(Boolean).join(" ") || "Card / Carte";
-    }
+    if (squarePayment) return formatSquarePaymentLabel(squarePayment, receiptLanguage);
     const detail = paymentAuth.trim();
     const base = paymentMethod === "Cash" ? "Cash / Comptant" : paymentMethod === "Interac" ? "Interac" : "Card / Carte";
     if (!detail) return base;
@@ -1060,7 +1055,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
           {squarePayment && <section className="bill-square-paid" aria-label="Paid on Square">
             <div className="bill-square-paid-head">
               <strong>Paid on Square</strong>
-              <span>{squarePayment.paymentMethod} · {new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "short", timeZone: "America/Toronto" }).format(new Date(squarePayment.paidAt))}</span>
+              <span>{formatSquarePaymentLabel(squarePayment)} · {new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "short", timeZone: "America/Toronto" }).format(new Date(squarePayment.paidAt))}</span>
             </div>
             <dl>
               <div><dt>Subtotal</dt><dd>{formatCents(squarePayment.subtotalCents)}</dd></div>
