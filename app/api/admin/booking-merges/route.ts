@@ -310,7 +310,7 @@ export async function POST(request: Request) {
       await cancelOpenSquareOrder(createdOrderId).catch((cleanupError) => console.error("[square-merge] Could not cancel unpersisted order:", cleanupError instanceof Error ? cleanupError.message : cleanupError));
       throw error;
     }
-    return NextResponse.json({ merges: await getMergeRows(), squareOrderId: createdOrderId }, { headers: NO_STORE });
+    return NextResponse.json({ merges: await getMergeRows(), squareOrderId: createdOrderId, locationId: process.env.SQUARE_LOCATION_ID }, { headers: NO_STORE });
   } catch (error) {
     if (error instanceof Error && /unique|duplicate/i.test(error.message)) return responseError("One or more appointments were just merged into another bill. Refresh and try again.", 409);
     const status = error instanceof SquareOrderError ? error.status : 502;
