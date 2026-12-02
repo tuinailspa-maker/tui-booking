@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { openAppUrl, printReturnUrl } from "@/lib/print-return";
 import { billRequestPayload, calculateBill, centsToDollars, TIP_CHOICES, type BillInput, type TipChoice } from "@/data/billing";
 import { selectedServiceDuration, selectedServicePrice, serviceById, serviceDisplayName, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
@@ -34,6 +34,15 @@ type BackupBillProps = {
 
 function formatCents(cents: number) {
   return `$${centsToDollars(cents).toFixed(2)}`;
+}
+
+function subscribeToSquareOrders(callback: () => void) {
+  window.addEventListener("tui-square-order-change", callback);
+  return () => window.removeEventListener("tui-square-order-change", callback);
+}
+
+function readSquareOrder(bookingId?: string) {
+  return bookingId ? window.sessionStorage.getItem(`tui-square-order:${bookingId}`) ?? "" : "";
 }
 
 const labels = {
@@ -531,6 +540,9 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
   const [paymentAuth, setPaymentAuth] = useState("");
   const [paymentDateTime, setPaymentDateTime] = useState("");
   const [checkoutBusy, setCheckoutBusy] = useState(false);
+  const [posOrderBusy, setPosOrderBusy] = useState(false);
+  const posOrderId = useSyncExternalStore(subscribeToSquareOrders, () => readSquareOrder(bookingId), () => "");
+  const [posOrderStatus, setPosOrderStatus] = useState("");
   const [terminalStatus, setTerminalStatus] = useState("");
   const [terminalStatusMessage, setTerminalStatusMessage] = useState("");
   const [terminalPairingCode, setTerminalPairingCode] = useState("");
@@ -688,7 +700,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
   }
 
   async function sendToSquareCheckout() {
-    if (checkoutBusy) return;
+    if (checkoutBusy || posOrderBusy) return;
     const popup = window.open("about:blank", "_blank");
     setCheckoutBusy(true);
     setCheckoutError("");
@@ -721,6 +733,45 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
     };
   }
 
+  async function sendToSquarePos() {
+    if (!bookingId || posOrderId || posOrderBusy || checkoutBusy) return;
+    if (grandTotal <= 0) {
+      setCheckoutError("The bill total must be greater than $0.00.");
+      return;
+    }
+    setPosOrderBusy(true);
+    setPosOrderStatus("");
+    setCheckoutError("");
+    try {
+      const response = await fetch("/api/square/pos-order", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bookingId,
+          customerName,
+          customerPhone,
+          ...billCheckoutPayload(),
+          idempotencyKey: crypto.randomUUID(),
+        }),
+        signal: AbortSignal.timeout(30_000),
+      });
+      const result: unknown = await response.json().catch(() => null);
+      if (!response.ok || !result || typeof result !== "object" || !("orderId" in result) || typeof result.orderId !== "string") {
+        const message = result && typeof result === "object" && "error" in result && typeof result.error === "string"
+          ? result.error
+          : "Could not send this order to Square POS.";
+        throw new Error(message);
+      }
+      window.sessionStorage.setItem(`tui-square-order:${bookingId}`, result.orderId);
+      window.dispatchEvent(new Event("tui-square-order-change"));
+      setPosOrderStatus(`Square POS order created. Order: ${result.orderId}`);
+    } catch (error) {
+      setCheckoutError(error instanceof Error ? error.message : "Could not send this order to Square POS.");
+    } finally {
+      setPosOrderBusy(false);
+    }
+  }
+
   async function postTerminal(body: Record<string, unknown>) {
     let response: Response;
     try {
@@ -742,7 +793,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
   }
 
   async function openPaymentLinkFallback() {
-    if (checkoutBusy || !paymentLinkFallback || !allowPaymentLinkFallback) return;
+    if (checkoutBusy || posOrderBusy || !paymentLinkFallback || !allowPaymentLinkFallback) return;
     const popup = window.open("about:blank", "_blank");
     setCheckoutBusy(true);
     setTerminalStatus("");
@@ -765,7 +816,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
   }
 
   async function sendToSquareTerminal() {
-    if (!terminalEnabled || !bookingId || !onMarkCheckedOut || checkoutBusy) return;
+    if (!terminalEnabled || !bookingId || !onMarkCheckedOut || checkoutBusy || posOrderBusy) return;
     if (grandTotal <= 0) { setCheckoutError("The bill total must be greater than $0.00."); return; }
     setCheckoutBusy(true);
     setCheckoutError("");
@@ -841,7 +892,7 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
   }
 
   async function markCheckedOut() {
-    if (!onMarkCheckedOut || checkoutBusy) return;
+    if (!onMarkCheckedOut || checkoutBusy || posOrderBusy) return;
     setCheckoutBusy(true);
     setCheckoutError("");
     try {
@@ -991,7 +1042,8 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
               <label className="bill-drawer-toggle"><input type="checkbox" checked={openDrawer} onChange={(event) => setOpenDrawer(event.target.checked)} />Open Drawer</label>
               <button className="button button-primary" type="button" onClick={print58mm}>{text.printStar}</button>
               <button className="button button-back" type="button" onClick={printInBrowser}>{text.print}</button>
-              <button className="button button-primary" type="button" onClick={() => void (terminalEnabled ? sendToSquareTerminal() : sendToSquareCheckout())} disabled={checkoutBusy || (terminalEnabled && paymentMethod === "Cash") || terminalStatus === "COMPLETED"}>{checkoutBusy ? terminalStatus === "CONNECTING" ? "Connecting to Square Terminal…" : terminalStatus ? "Waiting on Square Terminal…" : "Working…" : terminalStatus === "COMPLETED" ? "Payment completed on Terminal" : terminalEnabled ? "Send Order to Square Terminal" : "Send Order to Square Checkout"}</button>
+              <button className="button button-primary" type="button" onClick={() => void (terminalEnabled ? sendToSquareTerminal() : sendToSquareCheckout())} disabled={checkoutBusy || posOrderBusy || (terminalEnabled && paymentMethod === "Cash") || terminalStatus === "COMPLETED"}>{checkoutBusy ? terminalStatus === "CONNECTING" ? "Connecting to Square Terminal…" : terminalStatus ? "Waiting on Square Terminal…" : "Working…" : terminalStatus === "COMPLETED" ? "Payment completed on Terminal" : terminalEnabled ? "Send Order to Square Terminal" : "Send Order to Square Checkout"}</button>
+              <button className="button button-primary" type="button" onClick={() => void sendToSquarePos()} disabled={!bookingId || checkoutBusy || posOrderBusy || Boolean(posOrderId)}>{posOrderBusy ? "Sending to Square POS…" : posOrderId ? "Square order already linked" : "Send to Square POS"}</button>
               {onSyncFromSquare && <button className="button button-back" type="button" onClick={() => void syncFromSquare()} disabled={squareSyncBusy}>{squareSyncBusy ? "Syncing…" : "Sync from Square"}</button>}
               <button className="bill-close" type="button" onClick={closeBill} aria-label={text.close}>×</button>
             </div>
@@ -1079,9 +1131,10 @@ export function BackupBill({ language, date, time, selections, serviceAddOns, pr
             <label className="bill-payment-method">{receiptLanguage === "en" ? "Last 4 / Auth code" : "4 derniers chiffres / code d’autorisation"}<input value={paymentAuth} onChange={(event) => setPaymentAuth(event.target.value.slice(0, 40))} /></label>
           </div>
           {checkoutError && <p className="admin-form-error" role="alert">{terminalPairingCode && <strong>Terminal pairing code: {terminalPairingCode}<br /></strong>}{checkoutError}</p>}
-          {terminalEnabled && allowPaymentLinkFallback && paymentLinkFallback && <button className="button button-primary" type="button" onClick={() => void openPaymentLinkFallback()} disabled={checkoutBusy}>{checkoutBusy ? "Creating Square payment link…" : `Open Square Payment Link · ${money(grandTotal)}`}</button>}
-          {terminalStatusMessage && <p className="bill-terminal-status" role="status">{terminalStatusMessage}</p>}
-          {onMarkCheckedOut && <button className="bill-mark-checked-out" type="button" onClick={() => void markCheckedOut()} disabled={checkoutBusy}>{checkoutBusy ? (receiptLanguage === "en" ? "Saving checkout…" : "Enregistrement…") : markCheckedOutLabel ?? text.markCheckedOut}</button>}
+{terminalEnabled && allowPaymentLinkFallback && paymentLinkFallback && <button className="button button-primary" type="button" onClick={() => void openPaymentLinkFallback()} disabled={checkoutBusy || posOrderBusy}>{checkoutBusy ? "Creating Square payment link…" : `Open Square Payment Link · ${money(grandTotal)}`}</button>}
+              {posOrderStatus && <p className="bill-terminal-status" role="status">{posOrderStatus}</p>}
+              {terminalStatusMessage && <p className="bill-terminal-status" role="status">{terminalStatusMessage}</p>}
+              {onMarkCheckedOut && <button className="bill-mark-checked-out" type="button" onClick={() => void markCheckedOut()} disabled={checkoutBusy || posOrderBusy}>{checkoutBusy ? (receiptLanguage === "en" ? "Saving checkout…" : "Enregistrement…") : markCheckedOutLabel ?? text.markCheckedOut}</button>}
         </div>
       </dialog>
     </>
