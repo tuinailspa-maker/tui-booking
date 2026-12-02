@@ -106,7 +106,6 @@ export async function POST(request: Request) {
       pickup_details: {
         recipient: { display_name: customerName, phone_number: customerPhone },
         schedule_type: "ASAP",
-        pickup_at: new Date().toISOString(),
       },
     }],
     line_items: Array.from(lineItemsByKey.values()).map((item) => ({ ...item, base_price_money: { ...item.base_price_money, amount: Number(item.base_price_money.amount) } })),
