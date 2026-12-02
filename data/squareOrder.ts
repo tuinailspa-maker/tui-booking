@@ -87,7 +87,6 @@ export function buildSquareOrder(bill: BillTotals, live: Map<string, SquareServi
       pickup_details: {
         recipient: { display_name: options.customerName?.trim() || "Tui Nail Spa guest" },
         schedule_type: "ASAP",
-        pickup_at: new Date().toISOString(),
       },
     }],
     line_items: lineItems,

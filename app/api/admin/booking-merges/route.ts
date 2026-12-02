@@ -14,12 +14,12 @@ const INACTIVE_STATUSES = new Set(["CANCELLED_BY_CUSTOMER", "CANCELLED_BY_SELLER
 const squareBaseUrl = process.env.SQUARE_ENVIRONMENT === "sandbox" ? "https://connect.squareupsandbox.com/v2" : "https://connect.squareup.com/v2";
 
 type SquareBooking = { id?: string; start_at?: string; status?: string; seller_note?: string };
-type SquareOrder = { id: string; location_id?: string; state?: string; version?: number; reference_id?: string; note?: string; metadata?: Record<string, string>; total_paid_money?: { amount?: number }; tenders?: { id?: string }[] };
+type SquareOrder = { id: string; location_id?: string; state?: string; version?: number; reference_id?: string; note?: string; metadata?: Record<string, string>; total_paid_money?: { amount?: number }; tenders?: { id?: string }[]; fulfillments?: { uid?: string; state?: string }[] };
 type MergeRow = { primaryBookingId: string; secondaryBookingId: string; primaryGuestCount: number; secondaryGuestCount: number; combinedSquareOrderId: string | null };
 type MergeBillPayload = { bill: BillInput; technicians: string[]; guestNames: string[]; customerName: string };
 
 class SquareOrderError extends Error {
-  constructor(message: string, readonly status = 502) { super(message); }
+  constructor(message: string, readonly status = 502, readonly squareError?: { code?: string; detail?: string; locationId: string }) { super(message); }
 }
 
 function squareUrl() {
@@ -48,10 +48,12 @@ async function squareRequest<T>(path: string, method: "GET" | "POST" | "PUT" = "
       detail: typeof entry.detail === "string" ? entry.detail : undefined,
     })).filter((entry: { category?: string; code?: string; field?: string; detail?: string }) => Object.values(entry).some(Boolean)) : [];
     const detail = apiErrors.map((entry) => [entry.code, entry.category, entry.field, entry.detail].filter(Boolean).join(" ")).join("; ");
+    const firstError = apiErrors[0];
+    const locationId = process.env.SQUARE_LOCATION_ID ?? "not configured";
     if (method === "POST" && path === "/orders") {
-      console.error("[square-merge] Square rejected merged order creation:", JSON.stringify({ status: response.status, errors: apiErrors }));
+      console.error("[square-merge] Square rejected merged order creation:", JSON.stringify({ status: response.status, errors: apiErrors, locationId }));
     }
-    throw new SquareOrderError(detail || `Square returned HTTP ${response.status}.`, response.status);
+    throw new SquareOrderError(detail || `Square returned HTTP ${response.status}.`, response.status, firstError ? { code: firstError.code, detail: firstError.detail, locationId } : undefined);
   }
   return result as T;
 }
@@ -131,8 +133,12 @@ async function cancelOpenSquareOrder(orderId: string) {
   if (order.state === "CANCELED") return;
   if (order.state !== "OPEN") throw new SquareOrderError("An appointment already has a completed Square order. It cannot be merged without risking a duplicate charge.", 409);
   if (typeof order.version !== "number") throw new SquareOrderError("Square did not return the order version required to cancel it.");
-  const idempotencyKey = createHash("sha256").update(`tui-merge-cancel:${orderId}`).digest("hex").slice(0, 45);
-  await squareRequest(`/orders/${encodeURIComponent(orderId)}`, "PUT", { idempotency_key: idempotencyKey, order: { version: order.version, state: "CANCELED" } });
+  const idempotencyKey = createHash("sha256").update(`tui-merge-cancel:${orderId}:${order.version}`).digest("hex").slice(0, 45);
+  const fulfillments = (order.fulfillments ?? []).map((fulfillment) => ({
+    ...fulfillment,
+    state: fulfillment.state === "COMPLETED" || fulfillment.state === "FAILED" ? fulfillment.state : "CANCELED",
+  }));
+  await squareRequest(`/orders/${encodeURIComponent(orderId)}`, "PUT", { idempotency_key: idempotencyKey, order: { version: order.version, fulfillments, state: "CANCELED" } });
 }
 
 async function createOpenMergedOrder(primaryBookingId: string, secondaryBookingIds: string[], payload: MergeBillPayload, operationId: string) {
@@ -304,10 +310,11 @@ export async function POST(request: Request) {
       await cancelOpenSquareOrder(createdOrderId).catch((cleanupError) => console.error("[square-merge] Could not cancel unpersisted order:", cleanupError instanceof Error ? cleanupError.message : cleanupError));
       throw error;
     }
-    return NextResponse.json({ merges: await getMergeRows() }, { headers: NO_STORE });
+    return NextResponse.json({ merges: await getMergeRows(), squareOrderId: createdOrderId }, { headers: NO_STORE });
   } catch (error) {
     if (error instanceof Error && /unique|duplicate/i.test(error.message)) return responseError("One or more appointments were just merged into another bill. Refresh and try again.", 409);
     const status = error instanceof SquareOrderError ? error.status : 502;
+    if (error instanceof SquareOrderError && error.squareError) return NextResponse.json({ error: error.message, squareError: error.squareError }, { status, headers: NO_STORE });
     return responseError(error instanceof Error ? error.message : "Could not merge these appointments.", status);
   }
 }
@@ -382,9 +389,10 @@ export async function DELETE(request: Request) {
       if (replacementOrderId) await cancelOpenSquareOrder(replacementOrderId).catch((cleanupError) => console.error("[square-merge] Could not cancel replacement order after unmerge failure:", cleanupError instanceof Error ? cleanupError.message : cleanupError));
       throw error;
     }
-    return NextResponse.json({ merges: await getMergeRows() }, { headers: NO_STORE });
+    return NextResponse.json({ merges: await getMergeRows(), squareOrderId: replacementOrderId }, { headers: NO_STORE });
   } catch (error) {
     const status = error instanceof SquareOrderError ? error.status : 503;
+    if (error instanceof SquareOrderError && error.squareError) return NextResponse.json({ error: error.message, squareError: error.squareError }, { status, headers: NO_STORE });
     return responseError(error instanceof Error ? error.message : "Could not unmerge this appointment.", status);
   }
 }

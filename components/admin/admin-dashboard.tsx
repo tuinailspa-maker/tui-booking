@@ -180,6 +180,7 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
   const [walkIns, setWalkIns] = useState<AdminBooking[]>([]);
   const [assignmentBusy, setAssignmentBusy] = useState<string | null>(null);
   const [assignmentError, setAssignmentError] = useState("");
+  const [squareMergeStatus, setSquareMergeStatus] = useState<{ bookingId: string; orderId: string } | null>(null);
   const [editor, setEditor] = useState<{ booking: AdminBooking | null; walkIn: boolean } | null>(null);
   const [paymentTarget, setPaymentTarget] = useState<PaymentOverrideTarget | null>(null);
   const session = useSWR<{ authenticated: boolean; role?: "owner" | "staff"; name?: string }, FetchError>(sessionHint ? "/api/admin/session" : null, jsonFetcher, { shouldRetryOnError: false, revalidateOnFocus: false });
@@ -296,26 +297,45 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
     setEditor({ booking, walkIn: true });
   }
 
-  async function updateAppointmentMerges(action: "merge" | "unmerge", primaryBookingId: string, secondaryBookingIds: string[], bill: MergeBillPayload) {
+  async function updateAppointmentMerges(action: "merge" | "unmerge", primaryBookingId: string, secondaryBookingIds: string[], bill: MergeBillPayload): Promise<string | void> {
+    setSquareMergeStatus(null);
     const response = await fetch("/api/admin/booking-merges", {
       method: action === "merge" ? "POST" : "DELETE",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(action === "merge" ? { primaryBookingId, secondaryBookingIds, mergeRequestId: crypto.randomUUID(), ...bill } : { primaryBookingId, secondaryBookingId: secondaryBookingIds[0], mergeRequestId: crypto.randomUUID(), ...bill }),
     });
     const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.error || "Could not update this merged bill.");
+    if (!response.ok) {
+      setSquareMergeStatus(null);
+      const squareError = result.squareError;
+      const message = squareError
+        ? `Square API ${squareError.code || "error"}: ${squareError.detail || result.error || "Request rejected."} (locationId: ${squareError.locationId}).`
+        : result.error || "Could not update this merged bill.";
+      throw new Error(message);
+    }
+    const squareOrderId = typeof result.squareOrderId === "string" ? result.squareOrderId : undefined;
+    if (squareOrderId) setSquareMergeStatus({ bookingId: primaryBookingId, orderId: squareOrderId });
     await Promise.all([mergeData.mutate(result as MergePayload), bookings.mutate()]);
+    return squareOrderId;
   }
 
-  async function unmergeAllAppointments(primaryBookingId: string) {
+  async function unmergeAllAppointments(primaryBookingId: string): Promise<string | void> {
+    setSquareMergeStatus(null);
     const response = await fetch("/api/admin/booking-merges", {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ primaryBookingId, unmergeAll: true, mergeRequestId: crypto.randomUUID() }),
     });
     const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.error || "Could not unmerge this bill.");
+    if (!response.ok) {
+      const squareError = result.squareError;
+      const message = squareError
+        ? `Square API ${squareError.code || "error"}: ${squareError.detail || result.error || "Request rejected."} (locationId: ${squareError.locationId}).`
+        : result.error || "Could not unmerge this bill.";
+      throw new Error(message);
+    }
     await Promise.all([mergeData.mutate(result as MergePayload), bookings.mutate()]);
+    return typeof result.squareOrderId === "string" ? result.squareOrderId : undefined;
   }
 
   async function syncSquareDay() {
@@ -544,7 +564,7 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
         <p className="admin-access-note">Pricing, discounts and checkout are handled by the owner.</p>
       </div>
     </AppointmentDrawer>}
-    {drawerBooking && isOwner && <ServiceEditor staffNames={staffNames} key={`${drawerBooking.id}:${currentMergeChildren.map((item) => item.id).sort().join("|")}`} initialServiceIds={drawerBooking.mergedInto ? drawerBooking.serviceIds : combinedServiceIds} initialAddOns={drawerBooking.mergedInto ? drawerBooking.addOns : combinedAddOns} bookingId={drawerBooking.id} guestNames={drawerBooking.mergedInto ? drawerBooking.guestNames : combinedGuestNames} customerName={drawerBooking.customerName} customerPhone={drawerBooking.phone} startAt={drawerBooking.startAt} technician={drawerTechnician} initialTechnicians={drawerBooking.mergedInto ? drawerBooking.technicians : combinedTechnicians} status={drawerStatus} busy={assignmentBusy === drawerBooking.id || Boolean(drawerBooking.mergedInto)} checkedOut={drawerStatus === "CHECKED_OUT"} squarePayment={drawerBooking.squarePayment} onSyncFromSquare={syncBookingFromSquare} mergeCandidates={mergeCandidates} mergedAppointments={drawerBooking.mergedInto ? [] : currentMergeDetails} mergedInto={drawerBooking.mergedInto} onMergeAppointments={(secondaryBookingIds, bill) => updateAppointmentMerges("merge", drawerBooking.id, secondaryBookingIds, bill)} onUnmergeAppointment={(secondaryBookingId, bill) => updateAppointmentMerges("unmerge", drawerBooking.id, [secondaryBookingId], bill)} onUnmergeAll={() => unmergeAllAppointments(drawerBooking.id)} paymentAction={editor?.walkIn || drawerBooking.mergedInto ? undefined : <button type="button" className="admin-secondary-button admin-edit-payment-button" onClick={() => setPaymentTarget({ bookingId: drawerBooking.id, title: drawerBooking.customerName || "Appointment", startAt: drawerBooking.startAt, guestNames: combinedGuestNames, technicians: combinedTechnicians, selections: combinedServiceIds, addOns: combinedAddOns, mergedBookingIds: currentMergeDetails.map((item) => item.id) })}>Edit Payment / Mark Paid</button>} onMarkCheckedOut={async () => { await updateBookingStatus(drawerBooking, "CHECKED_OUT"); for (const mergedBooking of currentMergeChildren) await updateBookingStatus(mergedBooking, "CHECKED_OUT"); }} onBillSelectionChange={(serviceIds, addOns) => saveBillingSelection(drawerBooking, serviceIds, addOns)} walkIn={Boolean(editor?.walkIn)} onCancel={() => setEditor(null)} onTechnicianChange={(technician) => void updateBookingTechnician(drawerBooking, technician)} onStatusChange={(status) => void updateBookingStatus(drawerBooking, status)} onSave={saveServices} onBookingCreated={async () => { setEditor(null); await bookings.mutate(); }} />}
+    {drawerBooking && isOwner && <ServiceEditor staffNames={staffNames} key={`${drawerBooking.id}:${currentMergeChildren.map((item) => item.id).sort().join("|")}`} initialServiceIds={drawerBooking.mergedInto ? drawerBooking.serviceIds : combinedServiceIds} initialAddOns={drawerBooking.mergedInto ? drawerBooking.addOns : combinedAddOns} bookingId={drawerBooking.id} guestNames={drawerBooking.mergedInto ? drawerBooking.guestNames : combinedGuestNames} customerName={drawerBooking.customerName} customerPhone={drawerBooking.phone} startAt={drawerBooking.startAt} technician={drawerTechnician} initialTechnicians={drawerBooking.mergedInto ? drawerBooking.technicians : combinedTechnicians} status={drawerStatus} busy={assignmentBusy === drawerBooking.id || Boolean(drawerBooking.mergedInto)} checkedOut={drawerStatus === "CHECKED_OUT"} squarePayment={drawerBooking.squarePayment} onSyncFromSquare={syncBookingFromSquare} mergeCandidates={mergeCandidates} mergedAppointments={drawerBooking.mergedInto ? [] : currentMergeDetails} mergedInto={drawerBooking.mergedInto} onMergeAppointments={(secondaryBookingIds, bill) => updateAppointmentMerges("merge", drawerBooking.id, secondaryBookingIds, bill)} onUnmergeAppointment={(secondaryBookingId, bill) => updateAppointmentMerges("unmerge", drawerBooking.id, [secondaryBookingId], bill)} onUnmergeAll={() => unmergeAllAppointments(drawerBooking.id)} squareSyncResult={squareMergeStatus?.bookingId === drawerBooking.id ? `Synced to Square · Order ${squareMergeStatus.orderId}` : undefined} paymentAction={editor?.walkIn || drawerBooking.mergedInto ? undefined : <button type="button" className="admin-secondary-button admin-edit-payment-button" onClick={() => setPaymentTarget({ bookingId: drawerBooking.id, title: drawerBooking.customerName || "Appointment", startAt: drawerBooking.startAt, guestNames: combinedGuestNames, technicians: combinedTechnicians, selections: combinedServiceIds, addOns: combinedAddOns, mergedBookingIds: currentMergeDetails.map((item) => item.id) })}>Edit Payment / Mark Paid</button>} onMarkCheckedOut={async () => { await updateBookingStatus(drawerBooking, "CHECKED_OUT"); for (const mergedBooking of currentMergeChildren) await updateBookingStatus(mergedBooking, "CHECKED_OUT"); }} onBillSelectionChange={(serviceIds, addOns) => saveBillingSelection(drawerBooking, serviceIds, addOns)} walkIn={Boolean(editor?.walkIn)} onCancel={() => setEditor(null)} onTechnicianChange={(technician) => void updateBookingTechnician(drawerBooking, technician)} onStatusChange={(status) => void updateBookingStatus(drawerBooking, status)} onSave={saveServices} onBookingCreated={async () => { setEditor(null); await bookings.mutate(); }} />}
     {paymentTarget && isOwner && <PaymentOverrideDialog target={paymentTarget} staffNames={staffNames} onClose={() => setPaymentTarget(null)} onSaved={(paid) => { if (paid) setCheckedOutStatus(paymentTarget.bookingId); void bookings.mutate(); }} />}
   </main>;
 }
