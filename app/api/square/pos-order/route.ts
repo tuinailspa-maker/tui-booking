@@ -14,6 +14,18 @@ function squareBaseUrl() {
   return process.env.SQUARE_ENVIRONMENT === "sandbox" ? "https://connect.squareupsandbox.com/v2" : "https://connect.squareup.com/v2";
 }
 
+function squareErrorDetails(result: unknown) {
+  if (!isRecord(result) || !Array.isArray(result.errors)) return [];
+  return result.errors.flatMap((error) => {
+    if (!isRecord(error)) return [];
+    return [{
+      ...(typeof error.code === "string" ? { code: error.code } : {}),
+      ...(typeof error.detail === "string" ? { detail: error.detail } : {}),
+      ...(typeof error.field === "string" ? { field: error.field } : {}),
+    }];
+  });
+}
+
 export async function POST(request: Request) {
   if (!await isVerifiedOwner(request)) return jsonError("Owner access required.", 401);
   if (!process.env.SQUARE_ACCESS_TOKEN || !process.env.SQUARE_LOCATION_ID) return jsonError("Square is not configured.", 503);
@@ -33,6 +45,8 @@ export async function POST(request: Request) {
   const bill = calculateBill(parsed.value);
   if (bill.grandTotalCents <= 0) return jsonError("The bill total must be greater than $0.00.", 400);
 
+  let squareErrors: ReturnType<typeof squareErrorDetails> = [];
+  const locationId = process.env.SQUARE_LOCATION_ID;
   try {
     const merge = await getAppointmentMergeContext(bookingId);
     if (merge?.role === "secondary") return jsonError("This appointment is merged into another bill.", 409);
@@ -65,17 +79,38 @@ export async function POST(request: Request) {
       }),
     });
     const result: unknown = await response.json().catch(() => null);
+    squareErrors = squareErrorDetails(result);
+    const errors = squareErrors;
     if (!response.ok) {
-      const errors = isRecord(result) && Array.isArray(result.errors) ? result.errors : [];
-      const details = errors.map((error) => isRecord(error) && typeof error.detail === "string" ? error.detail : "").filter(Boolean).join("; ");
-      return jsonError(details || `Square returned HTTP ${response.status}.`, 502);
+      const details = errors.map((error) => error.detail).filter(Boolean).join("; ");
+      console.error("[square-pos-order] Square order creation failed", { status: response.status, locationId, errors });
+      return NextResponse.json({
+        error: details || `Square returned HTTP ${response.status}.`,
+        errors,
+        locationId,
+      }, { status: 502, headers: NO_STORE });
     }
     const squareOrder = isRecord(result) && isRecord(result.order) ? result.order : null;
-    if (!squareOrder || typeof squareOrder.id !== "string") return jsonError("Square did not return a valid order.", 502);
+    if (!squareOrder || typeof squareOrder.id !== "string") {
+      console.error("[square-pos-order] Square returned no order ID", { locationId, errors });
+      return NextResponse.json({
+        error: "Square did not return a valid order ID.",
+        errors,
+        locationId,
+      }, { status: 502, headers: NO_STORE });
+    }
     assertSquareOrderMatchesBill(squareOrder, bill, true);
-    return NextResponse.json({ success: true, orderId: squareOrder.id }, { headers: NO_STORE });
+    const orderLocationId = typeof squareOrder.location_id === "string" ? squareOrder.location_id : null;
+    console.info("[square-pos-order] Created Square order", { orderId: squareOrder.id, locationId: orderLocationId });
+    return NextResponse.json({
+      success: true,
+      order: { id: squareOrder.id, location_id: orderLocationId },
+      orderId: squareOrder.id,
+      locationId: orderLocationId,
+    }, { headers: NO_STORE });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unable to send the order to Square POS.";
-    return jsonError(message, 502);
+    console.error("[square-pos-order] Order creation request failed", { locationId, errors: squareErrors, message });
+    return NextResponse.json({ error: message, errors: squareErrors, locationId }, { status: 502, headers: NO_STORE });
   }
 }
