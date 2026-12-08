@@ -131,6 +131,9 @@ export async function PUT(request: Request) {
       for (const [position, row] of existing.entries()) {
         await reportsDb.update(serviceRevenueReports).set({
           paymentMethod: paymentMethod!,
+          cardBrand: null,
+          cardLast4: null,
+          cardEntryMethod: null,
           tipAmount: toAmount(shares[position] ?? 0),
           squareOrderId,
           squareTipAmount: null,

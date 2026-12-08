@@ -63,7 +63,7 @@ export async function POST(request: Request) {
         }
         const date = await checkoutDateForEvent(eventType, webhookObject);
         if (!date) return;
-        const { reconciled, stats } = await syncSquareDate(date);
+        const { reconciled, stats } = await syncSquareDate(date, { eventPayment: paymentRecord });
         if (reconciled.size > 0 || stats.walkIns > 0) await bumpSquareSyncVersion("checkout.reconciled");
       } catch (error) {
         console.error("[v0] Square webhook checkout reconciliation failed:", error instanceof Error ? error.message : error);
