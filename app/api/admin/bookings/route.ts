@@ -5,7 +5,8 @@ import { getStaffRoster, isStaffFree } from "@/data/squareStaff";
 import { allServices, selectedServiceDuration, selectedServicePrice, serviceById, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
 import { BUSINESS_TIME_ZONE } from "@/data/staffSchedule";
 import { getSquareAvailableStarts } from "@/data/squareAvailability";
-import { buildWeeklyShiftsForDate, type StaffShiftWindow, type StaffShiftsMap } from "@/data/adminShifts";
+import { buildWeeklyShiftsForDate, subtractBusyFromShifts, type StaffShiftWindow, type StaffShiftsMap } from "@/data/adminShifts";
+import { fetchBusyWindows } from "@/data/squareStaff";
 import { getServiceVariationLinks } from "@/data/squareVariations";
 import { buildGuestSegments, SegmentMappingError } from "@/data/squareSegments";
 import { extendVariationIndex, groupSquareBookings, loadVariationIndex, segmentVariationIds, reconcileSquareCheckouts, resolveBookingSelection, type ReconciledCheckout } from "@/data/squareCheckoutSync";
@@ -89,19 +90,22 @@ async function fetchDailyStaffShifts(date: string, startAt: Date, endAt: Date): 
   const fallback = buildWeeklyShiftsForDate(date);
   const entries = await Promise.all(SHIFT_STAFF.map(async ({ name, teamMemberId }) => {
     try {
-      const availability = await getSquareAvailableStarts(
-        teamMemberId,
-        startAt.getTime(),
-        endAt.getTime(),
-        ADMIN_LOCATION_ID,
-      );
-      const windows = Array.from(availability.entries()).flatMap(([startAtMs, durationMinutes]) => {
+      const [availability, busy] = await Promise.all([
+        getSquareAvailableStarts(teamMemberId, startAt.getTime(), endAt.getTime(), ADMIN_LOCATION_ID),
+        fetchBusyWindows(ADMIN_LOCATION_ID, teamMemberId, startAt.getTime(), endAt.getTime()),
+      ]);
+      const availableWindows = Array.from(availability.entries()).flatMap(([startAtMs, durationMinutes]) => {
         if (!Number.isFinite(durationMinutes) || durationMinutes <= 0) return [];
         const startMinute = torontoMinute(startAtMs);
         const endMinute = Math.min(24 * 60, startMinute + durationMinutes);
         return endMinute > startMinute ? [{ startMinute, endMinute }] : [];
       });
-      return [name, windows.length ? mergeShiftWindows(windows) : fallback[name] ?? []] as const;
+      const shiftWindows = availableWindows.length ? mergeShiftWindows(availableWindows) : fallback[name] ?? [];
+      const busyWindows = busy.map((window) => ({
+        startMinute: window.startMs <= startAt.getTime() ? 0 : torontoMinute(window.startMs),
+        endMinute: window.endMs >= endAt.getTime() ? 24 * 60 : torontoMinute(window.endMs),
+      }));
+      return [name, subtractBusyFromShifts(shiftWindows, busyWindows)] as const;
     } catch {
       return [name, fallback[name] ?? []] as const;
     }
