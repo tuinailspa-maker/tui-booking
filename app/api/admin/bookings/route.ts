@@ -4,13 +4,22 @@ import { SQUARE_API_VERSION } from "@/data/squareConfig";
 import { getStaffRoster, isStaffFree } from "@/data/squareStaff";
 import { allServices, selectedServiceDuration, selectedServicePrice, serviceById, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
 import { BUSINESS_TIME_ZONE } from "@/data/staffSchedule";
+import { getSquareAvailableStarts } from "@/data/squareAvailability";
+import { buildWeeklyShiftsForDate, type StaffShiftWindow, type StaffShiftsMap } from "@/data/adminShifts";
 import { getServiceVariationLinks } from "@/data/squareVariations";
 import { buildGuestSegments, SegmentMappingError } from "@/data/squareSegments";
 import { extendVariationIndex, groupSquareBookings, loadVariationIndex, segmentVariationIds, reconcileSquareCheckouts, resolveBookingSelection, type ReconciledCheckout } from "@/data/squareCheckoutSync";
 
 const SQUARE_PRODUCTION_URL = "https://connect.squareup.com/v2";
 const SQUARE_SANDBOX_URL = "https://connect.squareupsandbox.com/v2";
-const ADMIN_LOCATION_ID = "R73A64VPAR34X";
+const ADMIN_LOCATION_ID = process.env.SQUARE_LOCATION_ID || "R73A64VPAR34X";
+const SHIFT_STAFF = [
+  { name: "Jenny", teamMemberId: "TMeOgAbe7NNuvMjT" },
+  { name: "Melika", teamMemberId: "TM1-LEgXD0We2PeB" },
+  { name: "Nana", teamMemberId: "TMepcy8rc3Xdpaer" },
+  { name: "Option 1", teamMemberId: "TMDUlMsVM52uJQkZ" },
+  { name: "Option 2", teamMemberId: "TM2Kn6S4wougfdpF" },
+] as const;
 const INACTIVE_STATUSES = new Set(["CANCELLED_BY_CUSTOMER", "CANCELLED_BY_SELLER", "DECLINED", "COMPLETED", "NO_SHOW"]);
 const NO_SERVICE_MARKER = "[TUI_NO_SERVICE]";
 
@@ -50,6 +59,54 @@ function nextDate(date: string) {
   const [year, month, day] = date.split("-").map(Number);
   const next = new Date(Date.UTC(year, month - 1, day + 1));
   return `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, "0")}-${String(next.getUTCDate()).padStart(2, "0")}`;
+}
+
+function torontoMinute(timestamp: number) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: BUSINESS_TIME_ZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(timestamp));
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return Number(values.hour) * 60 + Number(values.minute);
+}
+
+function mergeShiftWindows(windows: StaffShiftWindow[]): StaffShiftWindow[] {
+  const merged: StaffShiftWindow[] = [];
+  for (const window of windows.sort((left, right) => left.startMinute - right.startMinute)) {
+    const previous = merged[merged.length - 1];
+    if (previous && window.startMinute <= previous.endMinute) {
+      previous.endMinute = Math.max(previous.endMinute, window.endMinute);
+    } else {
+      merged.push({ ...window });
+    }
+  }
+  return merged;
+}
+
+async function fetchDailyStaffShifts(date: string, startAt: Date, endAt: Date): Promise<StaffShiftsMap> {
+  const fallback = buildWeeklyShiftsForDate(date);
+  const entries = await Promise.all(SHIFT_STAFF.map(async ({ name, teamMemberId }) => {
+    try {
+      const availability = await getSquareAvailableStarts(
+        teamMemberId,
+        startAt.getTime(),
+        endAt.getTime(),
+        ADMIN_LOCATION_ID,
+      );
+      const windows = Array.from(availability.entries()).flatMap(([startAtMs, durationMinutes]) => {
+        if (!Number.isFinite(durationMinutes) || durationMinutes <= 0) return [];
+        const startMinute = torontoMinute(startAtMs);
+        const endMinute = Math.min(24 * 60, startMinute + durationMinutes);
+        return endMinute > startMinute ? [{ startMinute, endMinute }] : [];
+      });
+      return [name, windows.length ? mergeShiftWindows(windows) : fallback[name] ?? []] as const;
+    } catch {
+      return [name, fallback[name] ?? []] as const;
+    }
+  }));
+  return Object.fromEntries(entries);
 }
 
 function parseCatalogVariation(name: string, priceCents?: number): ServiceSelection {
@@ -148,7 +205,11 @@ export async function GET(request: Request) {
   try {
     const startAt = torontoMidnightUtc(date);
     const endAt = torontoMidnightUtc(nextDate(date));
-    const [squareBookings, roster] = await Promise.all([fetchBookings(startAt, endAt), getStaffRoster(ADMIN_LOCATION_ID)]);
+    const [squareBookings, roster, shifts] = await Promise.all([
+      fetchBookings(startAt, endAt),
+      getStaffRoster(ADMIN_LOCATION_ID),
+      fetchDailyStaffShifts(date, startAt, endAt),
+    ]);
     const staffNameById = new Map(roster.map((member) => [member.teamMemberId, member.name]));
     const customerIds = Array.from(new Set(squareBookings.map((booking) => booking.customer_id).filter((id): id is string => Boolean(id))));
     const customers: [string, SquareCustomer | null][] = [];
@@ -266,11 +327,29 @@ export async function GET(request: Request) {
       };
     }).sort((left, right) => left.startAt.localeCompare(right.startAt));
 
+    const shiftsIncludingAppointments: StaffShiftsMap = { ...shifts };
+    for (const booking of bookings) {
+      const timestamp = Date.parse(booking.startAt);
+      if (booking.otherDateFrom || !Number.isFinite(timestamp) || booking.durationMinutes <= 0) continue;
+      const startMinute = torontoMinute(timestamp);
+      const endMinute = Math.min(24 * 60, startMinute + booking.durationMinutes);
+      for (const name of booking.technicians) {
+        if (!shiftsIncludingAppointments[name] || endMinute <= startMinute) continue;
+        shiftsIncludingAppointments[name] = mergeShiftWindows([
+          ...shiftsIncludingAppointments[name],
+          { startMinute, endMinute },
+        ]);
+      }
+    }
+
     const session = await verifyAdminSession(request);
     const isStaff = session?.role === "staff";
     const visibleBookings = isStaff ? bookings.filter((booking) => booking.technicians.includes(session.name)) : bookings;
     const visibleStaff = isStaff ? roster.filter((member) => member.name === session.name) : roster;
-    return NextResponse.json({ bookings: visibleBookings, date, locationId: ADMIN_LOCATION_ID, staff: visibleStaff }, { headers: { "Cache-Control": "no-store, max-age=0" } });
+    const visibleShifts = Object.fromEntries(
+      Object.entries(shiftsIncludingAppointments).filter(([name]) => visibleStaff.some((member) => member.name === name))
+    );
+  return NextResponse.json({ bookings: visibleBookings, date, locationId: ADMIN_LOCATION_ID, staff: visibleStaff, shifts: visibleShifts }, { headers: { "Cache-Control": "no-store, max-age=0" } });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unable to load Square appointments.";
     return NextResponse.json({ error: message }, { status: 502, headers: { "Cache-Control": "no-store" } });

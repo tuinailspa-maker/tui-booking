@@ -1,658 +1,621 @@
 "use client";
 
-import { useMemo, useState, useSyncExternalStore } from "react";
-import { clearPrintReturnHash, isPrintReturn } from "@/lib/print-return";
-import Link from "next/link";
-import useSWR, { useSWRConfig } from "swr";
-import { useSquareSync } from "@/hooks/use-square-sync";
-import {
-  AppointmentCalendar,
-  type StaffShiftWindow,
-  type StaffShiftsMap,
-} from "./appointment-calendar";
-import { AppointmentDrawer, type AppointmentStatus } from "./appointment-drawer";
-import { EndOfDayReport, REPORTS_CACHE_PREFIX } from "./end-of-day-report";
-import { TeamAccessSettings } from "./team-access-settings";
-import { PinLockScreen } from "./pin-lock-screen";
-import { allServices, selectedServiceDuration, selectedServicePrice, serviceById, type ServiceAddOnKey } from "@/data/serviceTree";
-import { ServiceEditor, type MergeAppointment, type MergeBillPayload } from "./service-editor";
-import { PaymentOverrideDialog, type PaymentOverrideTarget } from "./payment-override-dialog";
-import { ReportsDashboard } from "./reports-dashboard";
-import { TechnicianTipsSummary } from "./technician-tips-summary";
-import { SquareCatalogSync } from "./square-catalog-sync";
-import { ScheduleHeader } from "./schedule-header";
-import { MyDailyReport } from "./my-daily-report";
-import type { SquarePaymentSummary } from "@/data/squarePayment";
+import type { CSSProperties } from "react";
+import { useEffect, useMemo, useRef } from "react";
+import { serviceById } from "@/data/serviceTree";
+import { getClosingTimeForDate } from "@/data/staffSchedule";
+import type { StaffShiftWindow, StaffShiftsMap } from "@/data/adminShifts";
+import "./appointment-calendar.css";
 
-type AdminBooking = {
+export type CalendarBooking = {
   id: string;
-  squareBookingIds: string[];
   status: string;
   startAt: string;
-  arrivalAt?: string | null;
   otherDateFrom?: string | null;
   customerName: string;
-  phone: string;
-  technicians: string[];
-  serviceIds: string[][];
-  addOns: Record<string, ServiceAddOnKey>[];
-  guestNames: string[];
-  guestPhones: string[];
-  durationMinutes: number;
-  squarePayment?: SquarePaymentSummary | null;
-  mergedInto?: string;
-  mergedBookingIds?: string[];
+  phone?: string;
   estimatedSubtotal?: number;
+  technicians: string[];
+  durationMinutes: number;
+  serviceIds: string[][];
+  squarePayment?: { totalCents: number } | null;
 };
 
-type MergePayload = { merges: { primaryBookingId: string; secondaryBookingId: string }[] };
-type StaffColumn = { name: string; teamMemberId: string; kind: "real" | "virtual" };
-type BookingPayload = {
-  bookings: AdminBooking[];
+const OTHER_DATE_TITLE =
+  "Different appointment date / Autre date de rendez-vous: checked in today for an appointment booked on another day.";
+
+function otherDateLabel(iso: string, withTime: boolean) {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Toronto",
+    month: "short",
+    day: "numeric",
+    ...(withTime ? { hour: "numeric", minute: "2-digit" } : {}),
+  }).format(new Date(iso));
+}
+
+type AppointmentCalendarProps = {
   date: string;
-  locationId: string;
-  staff?: StaffColumn[];
-  shifts?: StaffShiftsMap;
+  bookings: CalendarBooking[];
+  view: "day" | "list";
+  checkedOut: Record<string, boolean>;
+  onOpenSlot: (technician: string, time: string) => void;
+  onSelectBooking: (booking: CalendarBooking) => void;
+  staffNames?: string[];
+  staffShifts?: StaffShiftsMap;
+  canManageColumns?: boolean;
+  canCreateBookings?: boolean;
+  hiddenColumns?: Set<string>;
 };
 
-const FALLBACK_STAFF: StaffColumn[] = [
-  { name: "Jenny", teamMemberId: "TMeOgAbe7NNuvMjT", kind: "real" },
-  { name: "Melika", teamMemberId: "TM1-LEgXD0We2PeB", kind: "real" },
-  { name: "Nana", teamMemberId: "TMepcy8rc3Xdpaer", kind: "real" },
-  { name: "Option 1", teamMemberId: "TMDUlMsVM52uJQkZ", kind: "virtual" },
-  { name: "Option 2", teamMemberId: "TM2Kn6S4wougfdpF", kind: "virtual" },
-];
+type PastelTechStyle = {
+  headerBg: string;
+  headerText: string;
+  headerBorder: string;
+  workBg: string;
+  apptBg: string;
+  apptBorder: string;
+  apptText: string;
+};
 
-type ServiceDraft = { serviceIds: string[][]; addOns: Record<string, ServiceAddOnKey>[]; customerName: string; customerPhone: string };
-type FetchError = Error & { status?: number };
+// Bảng màu pastel nhẹ nhàng cho từng cột thợ & thẻ cuộc hẹn
+const PASTEL_STAFF_STYLES: Record<string, PastelTechStyle> = {
+  Jenny: {
+    headerBg: "#FFF0F6",
+    headerText: "#9D174D",
+    headerBorder: "#F472B6",
+    workBg: "#FFF9FB",
+    apptBg: "#FBCFE8",
+    apptBorder: "#DB2777",
+    apptText: "#831843",
+  },
+  Melika: {
+    headerBg: "#FFFBEB",
+    headerText: "#92400E",
+    headerBorder: "#FBBF24",
+    workBg: "#FFFDF6",
+    apptBg: "#FDE68A",
+    apptBorder: "#D97706",
+    apptText: "#78350F",
+  },
+  Nana: {
+    headerBg: "#ECFDF5",
+    headerText: "#065F46",
+    headerBorder: "#34D399",
+    workBg: "#F5FCF9",
+    apptBg: "#A7F3D0",
+    apptBorder: "#059669",
+    apptText: "#064E3B",
+  },
+  "Option 1": {
+    headerBg: "#F5F3FF",
+    headerText: "#5B21B6",
+    headerBorder: "#A78BFA",
+    workBg: "#FAF8FF",
+    apptBg: "#DDD6FE",
+    apptBorder: "#7C3AED",
+    apptText: "#4C1D95",
+  },
+  "Option 2": {
+    headerBg: "#F0F9FF",
+    headerText: "#075985",
+    headerBorder: "#38BDF8",
+    workBg: "#F6FBFF",
+    apptBg: "#BAE6FD",
+    apptBorder: "#0284C7",
+    apptText: "#0C4A6E",
+  },
+};
 
-const SESSION_STORAGE_KEY = "tui-admin-unlocked";
-const CHECKED_OUT_STORAGE_KEY = "tui-admin-checked-out";
-const SESSION_EVENT = "tui-admin-session-change";
-const CHECKOUT_EVENT = "tui-admin-checkout-change";
+const DEFAULT_PASTEL_STYLE: PastelTechStyle = {
+  headerBg: "#F8FAFC",
+  headerText: "#334155",
+  headerBorder: "#94A3B8",
+  workBg: "#FFFFFF",
+  apptBg: "#E2E8F0",
+  apptBorder: "#64748B",
+  apptText: "#0F172A",
+};
 
-function getTorontoDayOfWeek(dateStr: string): number {
-  const [y, m, d] = dateStr.split("-").map(Number);
-  return new Date(Date.UTC(y, (m || 1) - 1, d || 1, 12, 0, 0)).getUTCDay();
+const OFF_HOURS_STYLE: CSSProperties = {
+  backgroundColor: "#262320",
+  color: "#8E847B",
+};
+
+function getPastelStyle(name: string): PastelTechStyle {
+  return PASTEL_STAFF_STYLES[name] ?? DEFAULT_PASTEL_STYLE;
 }
 
-export function buildWeeklyShiftsForDate(dateStr: string): StaffShiftsMap {
-  const dow = getTorontoDayOfWeek(dateStr);
+const DEFAULT_STAFF_NAMES = ["Jenny", "Melika", "Nana", "Option 1", "Option 2"];
+const HOURS_START_MINUTE = 8 * 60;
+const HOURS_END_MINUTE = 21 * 60;
+const DAY_END_MINUTE = 24 * 60;
+const HALF_HOUR_HEIGHT = 48;
+const TIME_AXIS_WIDTH = 44;
+const MIN_COLUMN_WIDTH = 62;
+const COLUMN_LABELS: Record<string, string> = {
+  Jenny: "JENNY P",
+  Melika: "MELIKA N",
+  Nana: "NANA N",
+};
+const NO_HIDDEN_COLUMNS = new Set<string>();
 
-  const jennyByDay: Record<number, StaffShiftWindow[]> = {
-    1: [{ startMinute: 8 * 60, endMinute: 19 * 60 }],
-    2: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],
-    3: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],
-    4: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],
-    5: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],
-    6: [{ startMinute: 8 * 60, endMinute: 10 * 60 }],
-    0: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],
-  };
-
-  const melikaByDay: Record<number, StaffShiftWindow[]> = {
-    2: [{ startMinute: 12 * 60, endMinute: 18 * 60 }],
-    4: [{ startMinute: 12 * 60, endMinute: 18 * 60 }],
-    5: [{ startMinute: 12 * 60, endMinute: 18 * 60 }],
-  };
-
-  const nanaByDay: Record<number, StaffShiftWindow[]> = {
-    3: [{ startMinute: 12 * 60, endMinute: 18 * 60 }],
-    4: [{ startMinute: 12 * 60, endMinute: 18 * 60 }],
-    5: [{ startMinute: 12 * 60, endMinute: 18 * 60 }],
-  };
-
-  const option1ByDay: Record<number, StaffShiftWindow[]> = {
-    0: [{ startMinute: 10 * 60, endMinute: 18 * 60 }],
-    1: [{ startMinute: 10 * 60, endMinute: 18 * 60 }],
-    2: [{ startMinute: 10 * 60, endMinute: 18 * 60 }],
-    3: [{ startMinute: 10 * 60, endMinute: 18 * 60 }],
-    4: [{ startMinute: 10 * 60, endMinute: 18 * 60 }],
-    5: [{ startMinute: 10 * 60, endMinute: 18 * 60 }],
-    6: [{ startMinute: 10 * 60, endMinute: 18 * 60 }],
-  };
-
-  const option2ByDay: Record<number, StaffShiftWindow[]> = {
-    2: [{ startMinute: 12 * 60, endMinute: 18 * 60 }],
-    3: [{ startMinute: 12 * 60, endMinute: 18 * 60 }],
-    4: [{ startMinute: 12 * 60, endMinute: 18 * 60 }],
-    5: [{ startMinute: 12 * 60, endMinute: 18 * 60 }],
-    6: [{ startMinute: 10 * 60, endMinute: 18 * 60 }],
-    0: [{ startMinute: 9 * 60, endMinute: 11 * 60 }],
-  };
-
-  return {
-    Jenny: jennyByDay[dow] ?? [],
-    Melika: melikaByDay[dow] ?? [],
-    Nana: nanaByDay[dow] ?? [],
-    "Option 1": option1ByDay[dow] ?? [],
-    "Option 2": option2ByDay[dow] ?? [],
-  };
+function columnLabel(name: string) {
+  return COLUMN_LABELS[name] ?? name.toUpperCase();
 }
 
-function readSessionHint() {
-  if (typeof window === "undefined") return false;
-  if (isPrintReturn()) {
-    window.sessionStorage.setItem(SESSION_STORAGE_KEY, "1");
-    clearPrintReturnHash();
-  }
-  return window.sessionStorage.getItem(SESSION_STORAGE_KEY) === "1";
+function hourLabel(minutes: number) {
+  const hours = Math.floor(minutes / 60);
+  return `${hours % 12 || 12}${hours >= 12 ? "PM" : "AM"}`;
 }
 
-function subscribeToSessionHint(callback: () => void) {
-  window.addEventListener(SESSION_EVENT, callback);
-  window.addEventListener("hashchange", callback);
-  return () => {
-    window.removeEventListener(SESSION_EVENT, callback);
-    window.removeEventListener("hashchange", callback);
-  };
-}
-
-function saveSessionHint(value: boolean) {
-  if (value) window.sessionStorage.setItem(SESSION_STORAGE_KEY, "1");
-  else window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
-  window.dispatchEvent(new Event(SESSION_EVENT));
-}
-
-function readCheckedOutSnapshot() {
-  if (typeof window === "undefined") return "{}";
-  const snapshot = window.sessionStorage.getItem(CHECKED_OUT_STORAGE_KEY) ?? "{}";
-  try { JSON.parse(snapshot); return snapshot; } catch { return "{}"; }
-}
-
-function subscribeToCheckedOut(callback: () => void) {
-  window.addEventListener(CHECKOUT_EVENT, callback);
-  return () => window.removeEventListener(CHECKOUT_EVENT, callback);
-}
-
-function saveCheckedOutSnapshot(value: Record<string, boolean>) {
-  window.sessionStorage.setItem(CHECKED_OUT_STORAGE_KEY, JSON.stringify(value));
-  window.dispatchEvent(new Event(CHECKOUT_EVENT));
-}
-
-async function jsonFetcher<T>(url: string): Promise<T> {
-  const response = await fetch(url, { cache: "no-store" });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    if (response.status === 401 && typeof window !== "undefined") saveSessionHint(false);
-    const error = new Error(body.error || `Request failed with status ${response.status}.`) as FetchError;
-    error.status = response.status;
-    throw error;
-  }
-  return body as T;
-}
-
-function getTorontoNowParts(iso: string) {
+function localMinutes(iso: string) {
   const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Toronto", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+    timeZone: "America/Toronto",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
   }).formatToParts(new Date(iso));
-  return Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  return Number(values.hour) * 60 + Number(values.minute);
 }
 
-function torontoDateTimeToIso(date: string, time: string) {
-  const targetLocalAsUtc = Date.parse(`${date}T${time}:00Z`);
-  const parts = getTorontoNowParts(new Date(targetLocalAsUtc).toISOString());
-  const representedUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute));
-  return new Date(targetLocalAsUtc - (representedUtc - targetLocalAsUtc)).toISOString();
+function timeLabel(minutes: number) {
+  const hours = Math.floor(minutes / 60);
+  const minute = minutes % 60;
+  const suffix = hours >= 12 ? "PM" : "AM";
+  const hour = hours % 12 || 12;
+  return `${hour}:${String(minute).padStart(2, "0")} ${suffix}`;
 }
 
-function formatAppointmentDate(iso: string) {
-  if (!iso) return { date: "", time: "" };
-  const parts = getTorontoNowParts(iso);
-  return { date: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
+function shiftTimeLabel(minutes: number) {
+  const hours = Math.floor(minutes / 60);
+  return `${hours % 12 || 12}${hours >= 12 ? "PM" : "AM"}`;
 }
 
-function subtotalFor(booking: AdminBooking) {
-  return booking.serviceIds.reduce((sum, guestIds, guestIndex) => sum + guestIds.reduce((guestSum, id) => {
-    const service = allServices.find((item) => item.id === id);
-    return guestSum + (service ? selectedServicePrice(service, booking.addOns[guestIndex]?.[id]) : 0);
-  }, 0), 0);
+function shiftSummary(windows?: StaffShiftWindow[]) {
+  if (!windows?.length) return "Off";
+  return windows
+    .map((window) => `${shiftTimeLabel(window.startMinute)}–${shiftTimeLabel(window.endMinute)}`)
+    .join(", ");
 }
 
-function totalForSubtotal(subtotal: number) {
-  const taxes = Math.round(subtotal * 0.05 * 100) / 100 + Math.round(subtotal * 0.09975 * 100) / 100;
-  return subtotal + taxes;
+function isUnassigned(booking: CalendarBooking, staffNames: string[] = DEFAULT_STAFF_NAMES) {
+  return (
+    !booking.status.startsWith("WALK_IN") &&
+    !booking.technicians.some((technician) => staffNames.includes(technician))
+  );
 }
 
-function mergeHighlightReason(primary: AdminBooking, candidate: AdminBooking) {
-  const phone = (value: string) => value.replace(/\D/g, "");
-  const samePhone = Boolean(phone(primary.phone) && phone(primary.phone) === phone(candidate.phone));
-  const primaryName = primary.customerName.trim().toLocaleLowerCase();
-  const candidateName = candidate.customerName.trim().toLocaleLowerCase();
-  const sameName = Boolean(primaryName && candidateName && primaryName === candidateName);
-  const primaryStart = Date.parse(primary.startAt);
-  const candidateStart = Date.parse(candidate.startAt);
-  const primaryEnd = primaryStart + Math.max(15, primary.durationMinutes || 30) * 60_000;
-  const candidateEnd = candidateStart + Math.max(15, candidate.durationMinutes || 30) * 60_000;
-  const overlaps = Number.isFinite(primaryStart) && Number.isFinite(candidateStart) && primaryStart < candidateEnd && candidateStart < primaryEnd;
-  const reasons = [samePhone || sameName ? "Same guest" : "", overlaps ? "Overlapping time" : ""].filter(Boolean);
-  return reasons.join(" · ") || undefined;
+function serviceSummary(booking: CalendarBooking) {
+  const names = booking.serviceIds
+    .flat()
+    .map((id) => serviceById.get(id)?.nameEn)
+    .filter((name): name is string => Boolean(name));
+  if (names.length === 0) return "Unmapped Square service";
+  return `${names.slice(0, 2).join(" · ")}${names.length > 2 ? ` +${names.length - 2} more` : ""}`;
 }
 
-export function AdminDashboard({ initialDate }: { initialDate: string }) {
-  const sessionHint = useSyncExternalStore(subscribeToSessionHint, readSessionHint, () => false);
-  const { mutate: mutateCache } = useSWRConfig();
-  const [pin, setPin] = useState("");
-  const [pinError, setPinError] = useState("");
-  const [pinBusy, setPinBusy] = useState(false);
-  const [date, setDate] = useState(initialDate);
-  const [activeTab, setActiveTab] = useState<"schedule" | "queue" | "summary" | "eod" | "reports">("schedule");
-  const [scheduleView, setScheduleView] = useState<"day" | "list">("day");
-  const [hiddenColumns, setHiddenColumns] = useState<Set<string>>(() => new Set());
-  const [showCatalogSync, setShowCatalogSync] = useState(false);
-  const [daySyncing, setDaySyncing] = useState(false);
-  const [daySyncResult, setDaySyncResult] = useState<{ ok: boolean; message: string } | null>(null);
-  const checkedOutSnapshot = useSyncExternalStore(subscribeToCheckedOut, readCheckedOutSnapshot, () => "{}");
-  const checkedOut = useMemo<Record<string, boolean>>(() => JSON.parse(checkedOutSnapshot), [checkedOutSnapshot]);
-  const [serviceOverrides, setServiceOverrides] = useState<Record<string, { serviceIds: string[][]; addOns: Record<string, ServiceAddOnKey>[] }>>({});
-  const [walkIns, setWalkIns] = useState<AdminBooking[]>([]);
-  const [assignmentBusy, setAssignmentBusy] = useState<string | null>(null);
-  const [assignmentError, setAssignmentError] = useState("");
-  const [squareMergeStatus, setSquareMergeStatus] = useState<{ bookingId: string; orderId: string; locationId: string } | null>(null);
-  const [editor, setEditor] = useState<{ booking: AdminBooking | null; walkIn: boolean } | null>(null);
-  const [paymentTarget, setPaymentTarget] = useState<PaymentOverrideTarget | null>(null);
-  const session = useSWR<{ authenticated: boolean; role?: "owner" | "staff"; name?: string }, FetchError>(sessionHint ? "/api/admin/session" : null, jsonFetcher, { shouldRetryOnError: false, revalidateOnFocus: false });
-  const isAuthenticated = sessionHint && session.data?.authenticated === true;
-  const viewerRole = session.data?.role === "owner" ? "owner" : "staff";
-  const isOwner = viewerRole === "owner";
-  const viewerName = session.data?.name ?? "";
-  const bookingKey = isAuthenticated && date ? `/api/admin/bookings?date=${encodeURIComponent(date)}` : null;
-  const bookings = useSWR<BookingPayload, FetchError>(bookingKey, jsonFetcher, { revalidateOnFocus: true, refreshInterval: 60000 });
-  const mergeData = useSWR<MergePayload, FetchError>(isAuthenticated ? "/api/admin/booking-merges" : null, jsonFetcher, { revalidateOnFocus: true, refreshInterval: 60000 });
-  useSquareSync(() => { void bookings.mutate(); void mergeData.mutate(); });
-  const staffRoster = bookings.data?.staff?.length ? bookings.data.staff : FALLBACK_STAFF;
-  const staffNames = staffRoster.map((member) => member.name);
-
-  const staffShiftsForDate = useMemo(() => {
-    const baseShifts = buildWeeklyShiftsForDate(date);
-    if (!bookings.data?.shifts) return baseShifts;
-    return { ...baseShifts, ...bookings.data.shifts };
-  }, [date, bookings.data?.shifts]);
-
-  const sourceBookings = [...(bookings.data?.date === date ? bookings.data.bookings : []), ...walkIns.filter((item) => formatAppointmentDate(item.startAt).date === date)];
-  const sourceById = new Map(sourceBookings.map((booking) => [booking.id, booking]));
-  const mergedChildrenByPrimary = new Map<string, string[]>();
-  const mergedIntoBySecondary = new Map<string, string>();
-  for (const merge of mergeData.data?.merges ?? []) {
-    mergedChildrenByPrimary.set(merge.primaryBookingId, [...(mergedChildrenByPrimary.get(merge.primaryBookingId) ?? []), merge.secondaryBookingId]);
-    mergedIntoBySecondary.set(merge.secondaryBookingId, merge.primaryBookingId);
-  }
-  const appointments = sourceBookings.map((booking) => {
-    const bookingWithDraft = serviceOverrides[booking.id] ? { ...booking, ...serviceOverrides[booking.id] } : booking;
-    const mergedChildren = (mergedChildrenByPrimary.get(booking.id) ?? []).map((id) => sourceById.get(id)).filter((item): item is AdminBooking => Boolean(item));
-    const mergedSubtotal = mergedChildren.reduce((sum, child) => sum + subtotalFor(serviceOverrides[child.id] ? { ...child, ...serviceOverrides[child.id] } : child), 0);
-    const mergedInto = mergedIntoBySecondary.get(booking.id);
-    return { ...booking, mergedInto, mergedBookingIds: mergedChildren.map((child) => child.id), status: mergedInto ? "MERGED" : booking.status, estimatedSubtotal: subtotalFor(bookingWithDraft) + mergedSubtotal };
-  }).sort((left, right) => left.startAt.localeCompare(right.startAt));
-  const queueBookings = appointments.filter((booking) => !checkedOut[booking.id] && booking.status !== "CHECKED_OUT" && (booking.status === "CHECKED_IN" || booking.status === "IN_SERVICE" || booking.status.startsWith("WALK_IN")));
-  const displayBookings = activeTab === "queue" ? queueBookings : appointments;
-  const bookingDurations = Object.fromEntries(appointments.filter((item) => item.durationMinutes > 0).map((item) => [item.id, item.durationMinutes]));
-  const totalSales = appointments.filter((item) => !item.mergedInto && (checkedOut[item.id] || item.status === "CHECKED_OUT")).reduce((sum, item) => sum + totalForSubtotal(item.estimatedSubtotal ?? subtotalFor(item)), 0);
-  const currentEditorBooking = editor?.booking;
-  const currentEditorDraft = currentEditorBooking ? serviceOverrides[currentEditorBooking.id] : undefined;
-
-  async function submitPin(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (pin.length !== 4 || pinBusy) return;
-    setPinBusy(true);
-    setPinError("");
-    try {
-      const response = await fetch("/api/admin/session", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin }),
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "Unable to unlock the admin dashboard.");
-      await clearReportCache();
-      saveSessionHint(true);
-      setPin("");
-      await session.mutate();
-    } catch (error) {
-      setPinError(error instanceof Error ? error.message : "Unable to unlock the admin dashboard.");
-    } finally {
-      setPinBusy(false);
-    }
-  }
-
-  function clearReportCache() {
-    return mutateCache((key) => Array.isArray(key) && typeof key[0] === "string" && key[0].startsWith(REPORTS_CACHE_PREFIX), undefined, { revalidate: false });
-  }
-
-  async function logOut() {
-    await fetch("/api/admin/session", { method: "DELETE" });
-    await clearReportCache();
-    setEditor(null);
-    setWalkIns([]);
-    setServiceOverrides({});
-    setActiveTab("schedule");
-    await bookings.mutate(undefined, { revalidate: false });
-    await session.mutate(undefined, { revalidate: false });
-    saveSessionHint(false);
-  }
-
-  function setCheckedOutStatus(id: string) {
-    saveCheckedOutSnapshot({ ...checkedOut, [id]: true });
-  }
-
-  async function assignWalkInTechnician(booking: AdminBooking, technician: string) {
-    const teamMemberId = staffRoster.find((member) => member.name === technician)?.teamMemberId;
-    if (!teamMemberId || assignmentBusy) return;
-    if (booking.squareBookingIds.length === 0) {
-      setWalkIns((current) => current.map((item) => item.id === booking.id ? { ...item, technicians: [technician] } : item));
-      return;
-    }
-    setAssignmentBusy(booking.id);
-    setAssignmentError("");
-    try {
-      for (const bookingId of booking.squareBookingIds) {
-        const response = await fetch("/api/admin/bookings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bookingId, teamMemberId }) });
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(result.error || "Unable to assign technician.");
-      }
-      await bookings.mutate();
-    } catch (error) {
-      setAssignmentError(error instanceof Error ? error.message : "Unable to assign technician.");
-    } finally {
-      setAssignmentBusy(null);
-    }
-  }
-
-  function openAppointmentEditor(booking: AdminBooking) {
-    setEditor({ booking, walkIn: false });
-  }
-
-  function openWalkInEditor(technician = "Walk-in", slotTime?: string) {
-    if (!isOwner) return;
-    const now = new Date();
-    const startAt = slotTime ? torontoDateTimeToIso(date, slotTime) : now.toISOString();
-    const id = `walkin-${crypto.randomUUID()}`;
-    const booking: AdminBooking = {
-      id, squareBookingIds: [], status: "WALK_IN", startAt, customerName: "", phone: "", technicians: [technician], serviceIds: [[]], addOns: [{}], guestNames: ["Guest 1"], guestPhones: [""], durationMinutes: 0,
+function statusInfo(booking: CalendarBooking, checkedOut: boolean) {
+  if (booking.status === "MERGED") return { label: "Merged", className: "is-merged" };
+  if (booking.squarePayment) {
+    return {
+      label: `Paid · Đã trả · $${(booking.squarePayment.totalCents / 100).toFixed(2)}`,
+      className: "is-checked-out",
     };
-    setEditor({ booking, walkIn: true });
   }
-
-  async function updateAppointmentMerges(action: "merge" | "unmerge", primaryBookingId: string, secondaryBookingIds: string[], bill: MergeBillPayload): Promise<string | void> {
-    setSquareMergeStatus(null);
-    const response = await fetch("/api/admin/booking-merges", {
-      method: action === "merge" ? "POST" : "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(action === "merge" ? { primaryBookingId, secondaryBookingIds, mergeRequestId: crypto.randomUUID(), ...bill } : { primaryBookingId, secondaryBookingId: secondaryBookingIds[0], mergeRequestId: crypto.randomUUID(), ...bill }),
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      setSquareMergeStatus(null);
-      const squareError = result.squareError;
-      const message = squareError
-        ? `Square API ${squareError.code || "error"}: ${squareError.detail || result.error || "Request rejected."} (locationId: ${squareError.locationId}).`
-        : result.error || "Could not update this merged bill.";
-      throw new Error(message);
-    }
-    const squareOrderId = typeof result.squareOrderId === "string" ? result.squareOrderId : undefined;
-    const locationId = typeof result.locationId === "string" ? result.locationId : "";
-    if (squareOrderId && locationId) setSquareMergeStatus({ bookingId: primaryBookingId, orderId: squareOrderId, locationId });
-    await Promise.all([mergeData.mutate(result as MergePayload), bookings.mutate()]);
-    return squareOrderId;
+  if (checkedOut || booking.status === "CHECKED_OUT") {
+    return { label: "Checked Out", className: "is-checked-out" };
   }
+  if (booking.status === "CHECKED_IN") return { label: "Checked In", className: "is-checked-in" };
+  if (booking.status === "IN_SERVICE") return { label: "In Service", className: "is-in-service" };
+  if (isUnassigned(booking)) return { label: "Unassigned", className: "is-unassigned" };
+  return {
+    label: booking.status.startsWith("WALK_IN") ? "Walk-in" : "Booked",
+    className: "is-booked",
+  };
+}
 
-  async function unmergeAllAppointments(primaryBookingId: string): Promise<string | void> {
-    setSquareMergeStatus(null);
-    const response = await fetch("/api/admin/booking-merges", {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ primaryBookingId, unmergeAll: true, mergeRequestId: crypto.randomUUID() }),
-    });
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      const squareError = result.squareError;
-      const message = squareError
-        ? `Square API ${squareError.code || "error"}: ${squareError.detail || result.error || "Request rejected."} (locationId: ${squareError.locationId}).`
-        : result.error || "Could not unmerge this bill.";
-      throw new Error(message);
+/** Greedy lane packing so overlapping bookings in one column sit side by side instead of stacking. */
+function layoutLanes(items: { id: string; start: number; end: number }[]) {
+  const sorted = [...items].sort((left, right) => left.start - right.start || right.end - left.end);
+  const placement = new Map<string, { lane: number; lanes: number }>();
+  let group: { id: string; lane: number }[] = [];
+  let laneEnds: number[] = [];
+  let groupEnd = -Infinity;
+  const flush = () => {
+    group.forEach(({ id, lane }) => placement.set(id, { lane, lanes: laneEnds.length }));
+    group = [];
+    laneEnds = [];
+  };
+  for (const item of sorted) {
+    if (item.start >= groupEnd) {
+      flush();
+      groupEnd = -Infinity;
     }
-    await Promise.all([mergeData.mutate(result as MergePayload), bookings.mutate()]);
-    return typeof result.squareOrderId === "string" ? result.squareOrderId : undefined;
+    let lane = laneEnds.findIndex((end) => end <= item.start);
+    if (lane === -1) lane = laneEnds.push(item.end) - 1;
+    else laneEnds[lane] = item.end;
+    group.push({ id: item.id, lane });
+    groupEnd = Math.max(groupEnd, item.end);
   }
+  flush();
+  return placement;
+}
 
-  async function syncSquareDay() {
-    if (!isOwner) {
-      await bookings.mutate();
-      return;
-    }
-    setDaySyncing(true);
-    setDaySyncResult(null);
-    try {
-      const response = await fetch("/api/square/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ date }) });
-      const result = await response.json().catch(() => null) as { error?: string; appointments?: number; cardPayments?: number; matched?: number; walkIns?: number } | null;
-      if (!response.ok) throw new Error(result?.error ?? "Could not sync from Square.");
-      setDaySyncResult({ ok: true, message: `${date}: ${result?.appointments ?? 0} Square appointments · ${result?.cardPayments ?? 0} card payments · ${result?.matched ?? 0} marked paid · ${result?.walkIns ?? 0} walk-ins added` });
-      await bookings.mutate();
-    } catch (error) {
-      setDaySyncResult({ ok: false, message: error instanceof Error ? error.message : "Could not sync from Square." });
-    } finally {
-      setDaySyncing(false);
-    }
-  }
+export function AppointmentCalendar({
+  date,
+  bookings,
+  view,
+  checkedOut,
+  onOpenSlot,
+  onSelectBooking,
+  staffNames = DEFAULT_STAFF_NAMES,
+  staffShifts,
+  canManageColumns = false,
+  canCreateBookings = false,
+  hiddenColumns = NO_HIDDEN_COLUMNS,
+}: AppointmentCalendarProps) {
+  const ALL_COLUMNS = Array.from(new Set(staffNames.filter((name) => name && name !== "Walk-in")));
+  const STAFF = canManageColumns
+    ? ALL_COLUMNS.filter((name) => !hiddenColumns.has(name))
+    : ALL_COLUMNS;
+  const gridMinWidth = `calc(${TIME_AXIS_WIDTH}px + ${Math.max(1, STAFF.length)} * var(--cal-col-min, ${MIN_COLUMN_WIDTH}px))`;
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Toronto",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const nowParts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Toronto",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date());
+  const nowValues = Object.fromEntries(nowParts.map((part) => [part.type, part.value]));
+  const nowMinute = Number(nowValues.hour) * 60 + Number(nowValues.minute);
+  const closingTime = getClosingTimeForDate(date);
+  const [closingHour, closingMinute] = closingTime.split(":").map(Number);
+  const closingAt = closingHour * 60 + closingMinute;
+  const columnBookings = bookings.filter((booking) =>
+    booking.technicians.some((name) => STAFF.includes(name))
+  );
+  const bookingSpans = columnBookings.map((booking) => {
+    const start = localMinutes(booking.startAt);
+    return { start, end: start + Math.max(15, booking.durationMinutes || 30) };
+  });
+  const outsideHoursCount = bookingSpans.filter(
+    ({ start, end }) => start < HOURS_START_MINUTE || end > HOURS_END_MINUTE
+  ).length;
+  const START_MINUTE = Math.max(
+    0,
+    Math.min(HOURS_START_MINUTE, ...bookingSpans.map(({ start }) => Math.floor(start / 60) * 60))
+  );
+  const endMinute = Math.min(
+    DAY_END_MINUTE,
+    Math.max(HOURS_END_MINUTE, ...bookingSpans.map(({ end }) => Math.ceil(end / 60) * 60))
+  );
+  const columnHeight = ((endMinute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT;
+  const timeZoneLabel =
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Toronto",
+      timeZoneName: "short",
+    })
+      .formatToParts(new Date(`${date}T12:00:00Z`))
+      .find((part) => part.type === "timeZoneName")?.value ?? "ET";
+  const showNow = date === today && nowMinute >= START_MINUTE && nowMinute <= endMinute;
+  const ticks = useMemo(
+    () => Array.from({ length: (endMinute - START_MINUTE) / 30 + 1 }, (_, index) => START_MINUTE + index * 30),
+    [START_MINUTE, endMinute]
+  );
+  const shellRef = useRef<HTMLDivElement>(null);
+  const hoursOffset = ((HOURS_START_MINUTE - START_MINUTE) / 30) * HALF_HOUR_HEIGHT;
 
-  async function syncBookingFromSquare() {
-    await bookings.mutate();
-  }
+  useEffect(() => {
+    if (shellRef.current) shellRef.current.scrollTop = hoursOffset;
+  }, [date, hoursOffset, view]);
 
-  async function updateBookingStatus(booking: AdminBooking, status: AppointmentStatus) {
-    if (booking.squareBookingIds.length === 0) {
-      setWalkIns((current) => current.map((item) => item.id === booking.id ? { ...item, status } : item));
-      if (status === "CHECKED_OUT") setCheckedOutStatus(booking.id);
-      return;
-    }
-    setAssignmentBusy(booking.id);
-    setAssignmentError("");
-    try {
-      for (const bookingId of booking.squareBookingIds) {
-        const response = await fetch("/api/admin/bookings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bookingId, status }) });
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(result.error || "Unable to update appointment status.");
-      }
-      await bookings.mutate();
-      if (status === "CHECKED_OUT") setCheckedOutStatus(booking.id);
-    } catch (error) {
-      setAssignmentError(error instanceof Error ? error.message : "Unable to update appointment status.");
-    } finally {
-      setAssignmentBusy(null);
-    }
-  }
-
-  async function updateBookingTechnician(booking: AdminBooking, technician: string) {
-    if (booking.squareBookingIds.length === 0) {
-      setWalkIns((current) => current.map((item) => item.id === booking.id ? { ...item, technicians: [technician] } : item));
-      return;
-    }
-    await assignWalkInTechnician(booking, technician);
-  }
-
-  async function saveBillingSelection(booking: AdminBooking, serviceIds: string[][], addOns: Record<string, ServiceAddOnKey>[]) {
-    if (booking.squareBookingIds.length === 0) {
-      setWalkIns((current) => current.map((item) => item.id === booking.id ? { ...item, serviceIds, addOns } : item));
-      return;
-    }
-    setServiceOverrides((current) => ({ ...current, [booking.id]: { serviceIds, addOns } }));
-    for (const [index, bookingId] of booking.squareBookingIds.entries()) {
-      const response = await fetch("/api/admin/bookings", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ bookingId, serviceIds: serviceIds[index] ?? [], addOns: addOns[index] ?? {} }),
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "Could not sync services to Square.");
-    }
-    await bookings.mutate();
-  }
-
-  async function saveServices(value: ServiceDraft) {
-    if (!editor) return;
-    if (!editor.walkIn && editor.booking?.squareBookingIds.length) {
-      setAssignmentBusy(editor.booking.id);
-      setAssignmentError("");
-      try {
-        for (const [index, bookingId] of editor.booking.squareBookingIds.entries()) {
-          const response = await fetch("/api/admin/bookings", {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ bookingId, serviceIds: value.serviceIds[index] ?? [], addOns: value.addOns[index] ?? {} }),
-          });
-          const result = await response.json().catch(() => ({}));
-          if (!response.ok) throw new Error(result.error || "Could not sync services to Square.");
-        }
-        await bookings.mutate();
-      } catch (error) {
-        setAssignmentError(error instanceof Error ? error.message : "Could not sync services to Square.");
-        return;
-      } finally {
-        setAssignmentBusy(null);
-      }
-    }
-    if (editor.walkIn && editor.booking) {
-      const durationMinutes = value.serviceIds[0]?.reduce((sum, id) => {
-        const service = allServices.find((item) => item.id === id);
-        return sum + (service ? selectedServiceDuration(service, value.addOns[0]?.[id]) : 0);
-      }, 0) ?? 0;
-      const booking: AdminBooking = {
-        ...editor.booking, customerName: value.customerName, phone: value.customerPhone, guestNames: [value.customerName], guestPhones: [value.customerPhone], serviceIds: value.serviceIds, addOns: value.addOns, durationMinutes,
-      };
-      setWalkIns((current) => [booking, ...current]);
-    } else if (editor.booking) {
-      setServiceOverrides((current) => ({ ...current, [editor.booking!.id]: { serviceIds: value.serviceIds, addOns: value.addOns } }));
-    }
-    setEditor(null);
-  }
-
-  if (!sessionHint || session.error?.status === 401 || bookings.error?.status === 401) {
-    return <PinLockScreen pin={pin} error={pinError} busy={pinBusy} onPinChange={setPin} onSubmit={submitPin} />;
-  }
-
-  if (!isAuthenticated) {
-    return <main className="admin-access-page"><div className="admin-pin-card"><span className="admin-lock-mark" aria-hidden="true">T</span><p className="admin-eyebrow">TUI NAIL SPA · STAFF</p><h1>Verifying session</h1><p className="admin-access-copy">Checking your secure staff session…</p>{session.error && <button className="admin-secondary-button" type="button" onClick={() => saveSessionHint(false)}>Return to PIN entry</button>}</div></main>;
-  }
-
-  const dateLabel = new Intl.DateTimeFormat("en-CA", { weekday: "short", month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(`${date}T12:00:00Z`));
-  const drawerBooking = editor?.booking;
-  const drawerStatus: AppointmentStatus = drawerBooking?.status === "CHECKED_IN" || drawerBooking?.status === "IN_SERVICE" || drawerBooking?.status === "CHECKED_OUT" ? drawerBooking.status : checkedOut[drawerBooking?.id ?? ""] ? "CHECKED_OUT" : "BOOKED";
-  const drawerTechnician = drawerBooking?.technicians.find((name) => staffNames.includes(name)) ?? "";
-  const checkedOutCount = appointments.filter((booking) => !booking.mergedInto && (checkedOut[booking.id] || booking.status === "CHECKED_OUT")).length;
-  const currentMergeChildren = drawerBooking ? (mergedChildrenByPrimary.get(drawerBooking.id) ?? []).map((id) => sourceById.get(id)).filter((item): item is AdminBooking => Boolean(item)) : [];
-  const currentMergeDetails: MergeAppointment[] = currentMergeChildren.map((item) => ({ ...item, subtotal: subtotalFor(serviceOverrides[item.id] ? { ...item, ...serviceOverrides[item.id] } : item) }));
-  const primaryServiceDraft = currentEditorDraft ?? (drawerBooking ? { serviceIds: drawerBooking.serviceIds, addOns: drawerBooking.addOns } : { serviceIds: [], addOns: [] });
-  const combinedServiceIds = drawerBooking ? [...primaryServiceDraft.serviceIds, ...currentMergeChildren.flatMap((item) => item.serviceIds)] : [];
-  const combinedAddOns = drawerBooking ? [...primaryServiceDraft.addOns, ...currentMergeChildren.flatMap((item) => item.addOns)] : [];
-  const combinedGuestNames = drawerBooking ? [...(drawerBooking.guestNames.length ? drawerBooking.guestNames : [drawerBooking.customerName]), ...currentMergeChildren.flatMap((item) => item.guestNames.length ? item.guestNames : [item.customerName])] : [];
-  const combinedTechnicians = drawerBooking ? [
-    ...primaryServiceDraft.serviceIds.map((_, index) => drawerBooking.technicians[index] ?? drawerBooking.technicians[0] ?? "Unassigned"),
-    ...currentMergeChildren.flatMap((item) => item.serviceIds.map((_, index) => item.technicians[index] ?? item.technicians[0] ?? "Unassigned")),
-  ] : [];
-  const mergeCandidates: MergeAppointment[] = drawerBooking && !drawerBooking.mergedInto ? sourceBookings.filter((candidate) => {
-    const hasOwnMergeChildren = (mergedChildrenByPrimary.get(candidate.id)?.length ?? 0) > 0;
-    return candidate.id !== drawerBooking.id
-      && !mergedIntoBySecondary.has(candidate.id)
-      && !hasOwnMergeChildren
-      && candidate.status !== "CHECKED_OUT"
-      && !candidate.squarePayment
-      && !checkedOut[candidate.id];
-  }).map((candidate) => ({
-    ...candidate,
-    subtotal: subtotalFor(serviceOverrides[candidate.id] ? { ...candidate, ...serviceOverrides[candidate.id] } : candidate),
-    highlightReason: mergeHighlightReason(drawerBooking, candidate),
-  })) : [];
-
-  return <main className="admin-page">
-    <aside className="admin-sidebar" aria-label="Main navigation">
-      <Link className="admin-brand" href="/" aria-label="Tui Nail Spa home"><span className="admin-brand-seal">T</span></Link>
-      <nav className="admin-rail-nav">
-        <button type="button" className={activeTab === "schedule" ? "is-active" : ""} aria-current={activeTab === "schedule" ? "page" : undefined} onClick={() => setActiveTab("schedule")}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="16" rx="2" /><path d="M8 2.8v3.5M16 2.8v3.5M3.5 9.5h17M8 13h2M13 13h3M8 16.5h2" /></svg><small>Calendar</small></button>
-        <button type="button" className={activeTab === "queue" ? "is-active" : ""} aria-current={activeTab === "queue" ? "page" : undefined} onClick={() => setActiveTab("queue")}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="3.5" width="15" height="17" rx="2" /><path d="M8 8h8M8 12h5M8 16l2 2 5-5" /></svg><small>Check-in</small>{queueBookings.length > 0 && <b>{queueBookings.length}</b>}</button>
-        <button type="button" className={activeTab === "summary" ? "is-active" : ""} aria-current={activeTab === "summary" ? "page" : undefined} onClick={() => setActiveTab("summary")}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5h16M6.5 16V11M12 16V5M17.5 16V8" /></svg><small>Summary</small></button>
-        <button type="button" className={activeTab === "eod" ? "is-active" : ""} aria-current={activeTab === "eod" ? "page" : undefined} onClick={() => setActiveTab("eod")}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3.5h11v17l-2.2-1.5-2.1 1.5-2.2-1.5-2.2 1.5-2.3-1.5z" /><path d="M9 8h6M9 11.5h6M9 15h3.5" /></svg><small>End of Day</small></button>
-        <button type="button" className={activeTab === "reports" ? "is-active" : ""} aria-current={activeTab === "reports" ? "page" : undefined} onClick={() => setActiveTab("reports")}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5h16M6 16v-4M11 16V7M16 16V4M20 16V9" /><path d="M5 8.5 10 5l5 2 4-3" /></svg><small>{isOwner ? "Reports" : "My Tips"}</small></button>
-      </nav>
-      <button className="admin-rail-lock" type="button" onClick={logOut} aria-label="Lock or switch staff"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="10" width="13" height="11" rx="2" /><path d="M8.5 10V7a3.5 3.5 0 0 1 7 0v3" /></svg><small>Lock</small></button>
-    </aside>
-
-    <div className="admin-workspace">
-      <h1 className="sr-only">Tui Nail Spa dashboard</h1>
-      <ScheduleHeader
-        date={date}
-        todayDate={initialDate}
-        onDateChange={setDate}
-        showWeekStrip={activeTab === "schedule" || activeTab === "queue" || activeTab === "summary"}
-        isOwner={isOwner}
-        viewerLabel={isOwner ? (viewerName && viewerName !== "Owner" ? `${viewerName} · Owner` : "Owner") : `${viewerName || "Staff"} · Technician`}
-        syncState={bookings.error ? "error" : bookings.isLoading ? "syncing" : "ok"}
-        isRefreshing={bookings.isValidating || daySyncing}
-        onRefresh={() => void syncSquareDay()}
-        refreshLabel={isOwner ? "Sync Square for this day" : undefined}
-        onLock={logOut}
-        onNewBooking={() => openWalkInEditor()}
-        scheduleView={activeTab === "schedule" ? scheduleView : undefined}
-        onScheduleViewChange={setScheduleView}
-        columns={activeTab === "schedule" && scheduleView === "day" ? staffNames.filter((name) => name && name !== "Walk-in") : []}
-        hiddenColumns={hiddenColumns}
-        onToggleColumn={(name) => setHiddenColumns((current) => {
-          const next = new Set(current);
-          if (next.has(name)) next.delete(name);
-          else next.add(name);
-          return next;
+  if (view === "list") {
+    return (
+      <div className="admin-appointment-list">
+        {bookings.map((booking) => {
+          const status = statusInfo(booking, checkedOut[booking.id] === true);
+          const leadTech =
+            booking.technicians.find((name) => PASTEL_STAFF_STYLES[name]) ??
+            booking.technicians[0] ??
+            "Option 1";
+          const techStyle = getPastelStyle(leadTech);
+          return (
+            <button
+              type="button"
+              className={`admin-list-booking ${status.className}`}
+              key={booking.id}
+              style={{
+                backgroundColor: techStyle.apptBg,
+                borderLeft: `4px solid ${techStyle.apptBorder}`,
+                color: techStyle.apptText,
+              }}
+              onClick={() => onSelectBooking(booking)}
+            >
+              <strong>{timeLabel(localMinutes(booking.startAt))}</strong>
+              <span>
+                <b>{booking.customerName || "Walk-in guest"}</b>
+                {booking.otherDateFrom && (
+                  <i className="admin-flag-other-date" title={OTHER_DATE_TITLE}>
+                    Different appointment date · {otherDateLabel(booking.otherDateFrom, true)}
+                  </i>
+                )}
+                <small>
+                  {booking.phone ? `${booking.phone} · ` : ""}
+                  {booking.technicians.filter((name) => name !== "Unassigned").join(", ") ||
+                    "Unassigned"}{" "}
+                  · {serviceSummary(booking)}
+                </small>
+              </span>
+              <em>
+                {status.label}
+                {booking.estimatedSubtotal !== undefined
+                  ? ` · $${booking.estimatedSubtotal.toFixed(2)}`
+                  : ""}
+              </em>
+            </button>
+          );
         })}
-        onShowAllColumns={() => setHiddenColumns(new Set())}
-      />
-
-      <div className="admin-page-content">
-        {bookings.error && <div className="admin-alert" role="alert"><strong>Couldn&apos;t sync Square appointments.</strong><span>{bookings.error.message}</span><button type="button" onClick={() => bookings.mutate()}>Try again</button></div>}
-        {daySyncResult && (daySyncResult.ok
-          ? <p className="admin-sync-note" role="status">{daySyncResult.message}</p>
-          : <div className="admin-alert" role="alert"><strong>Couldn&apos;t sync this day from Square.</strong><span>{daySyncResult.message}</span><button type="button" onClick={() => void syncSquareDay()}>Try again</button></div>)}
-        {assignmentError && <div className="admin-alert" role="alert"><strong>Couldn&apos;t update appointment.</strong><span>{assignmentError}</span></div>}
-        {activeTab === "summary" ? <>
-          <div className="admin-summary-intro"><div><h2>End-of-day snapshot</h2><p>{dateLabel}</p></div><span className="admin-summary-live">Square · Live</span></div>
-          <section className="admin-metrics admin-summary-metrics" aria-label="Daily overview">
-            <article><span>Appointments</span><strong>{appointments.filter((booking) => !booking.status.startsWith("WALK_IN")).length}</strong><small>Square bookings</small></article>
-            <article><span>Checked in</span><strong>{appointments.filter((booking) => booking.status === "CHECKED_IN" || booking.status === "IN_SERVICE").length}</strong><small>in salon</small></article>
-            <article><span>Walk-ins waiting</span><strong>{appointments.filter((booking) => booking.status.startsWith("WALK_IN")).length}</strong><small>arrival queue</small></article>
-            <article><span>Checked out</span><strong>${totalSales.toFixed(2)}</strong><small>{checkedOutCount} completed tickets</small></article>
-          </section>
-          {isOwner && <TeamAccessSettings />}
-          {isOwner && <section className="admin-catalog-tools" aria-label="Square catalog tools">
-            <div><h3>Square catalog sync</h3><p>Prices, durations, add-ons and taxes come from the internal service menu. Open only when Square needs to be re-synced.</p></div>
-            <button className="admin-secondary-button" type="button" aria-expanded={showCatalogSync} aria-controls="square-catalog-sync-panel" onClick={() => setShowCatalogSync((open) => !open)}>{showCatalogSync ? "Hide Square sync tools" : "Show Square sync tools"}</button>
-          </section>}
-          {isOwner && showCatalogSync && <div id="square-catalog-sync-panel"><SquareCatalogSync /></div>}
-        </> : activeTab === "eod" ? <EndOfDayReport key={`${viewerRole}:${viewerName}`} initialDate={initialDate} role={viewerRole} viewerName={viewerName} technicians={staffNames} /> : activeTab === "reports" ? (isOwner ? <><ReportsDashboard /><TechnicianTipsSummary technicians={staffNames} /></> : <TechnicianTipsSummary key={viewerName} />) : <>
-          {activeTab === "queue" && <div className="admin-schedule-heading"><div><button type="button" className="admin-secondary-button admin-queue-back" onClick={() => setActiveTab("schedule")}><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>Back to schedule</button><h2>Arrival queue</h2><p>{displayBookings.length} {displayBookings.length === 1 ? "guest" : "guests"} · {dateLabel}</p></div><span className="admin-sync-note">Auto-refreshes every 60 seconds</span></div>}
-          {bookings.isLoading && <div className="admin-loading" role="status"><span className="admin-spinner" />Loading Square appointments…</div>}
-          {!bookings.isLoading && !bookings.error && displayBookings.length === 0 && <div className="admin-empty"><span aria-hidden="true">—</span><h3>{activeTab === "queue" ? "The arrival queue is clear" : "No appointments for this day"}</h3><p>{activeTab === "queue" ? "Checked-in guests and waiting walk-ins will appear here." : isOwner ? "Square has no active bookings for the selected date. Add a walk-in ticket when a guest arrives." : "You have no appointments assigned for this day."}</p>{isOwner && <button className="admin-primary-button" type="button" onClick={() => openWalkInEditor()}>+ New / Walk-in</button>}</div>}
-          {(displayBookings.length > 0 || (activeTab !== "queue" && scheduleView === "day")) && (
-            <AppointmentCalendar
-              staffNames={staffNames}
-              staffShifts={staffShiftsForDate}
-              date={date}
-              bookings={displayBookings}
-              view={activeTab === "queue" ? "list" : scheduleView}
-              checkedOut={checkedOut}
-              onOpenSlot={isOwner ? openWalkInEditor : () => undefined}
-              canManageColumns={isOwner}
-              canCreateBookings={isOwner}
-              hiddenColumns={hiddenColumns}
-              onSelectBooking={(booking) => openAppointmentEditor(booking as AdminBooking)}
-            />
-          )}
-          {activeTab === "schedule" && !isOwner && viewerName && <MyDailyReport key={viewerName} date={date} viewerName={viewerName} bookingDurations={bookingDurations} />}
-          <footer className="admin-footer"><span>Live data from Square Appointments · refreshes every minute</span><span>Location R73A64VPAR34X</span></footer>
-        </>}
       </div>
+    );
+  }
+
+  return (
+    <div className="admin-calendar-wrap">
+      <p className="admin-hours-line">
+        <strong>8AM – 9PM</strong>
+        <span>Operating hours · {timeZoneLabel}</span>
+        {closingAt < HOURS_END_MINUTE && <span>Closes {timeLabel(closingAt)} this day</span>}
+        {outsideHoursCount > 0 && (
+          <span className="is-outside">
+            {outsideHoursCount} {outsideHoursCount === 1 ? "appointment" : "appointments"} outside hours shown
+          </span>
+        )}
+      </p>
+      {STAFF.length === 0 ? (
+        <p className="admin-calendar-empty" role="status">
+          All columns are hidden. Open the ••• menu to show a column.
+        </p>
+      ) : (
+        <div className="admin-calendar-shell" ref={shellRef} aria-label="Appointments calendar">
+          <div className="admin-cal-row admin-calendar-header" style={{ minWidth: gridMinWidth }}>
+            <div className="admin-time-header" aria-hidden="true">
+              {timeZoneLabel}
+            </div>
+            {STAFF.map((name) => {
+              const techStyle = getPastelStyle(name);
+              return (
+                <div
+                  className="admin-cal-lane admin-staff-header"
+                  key={name}
+                  title={name}
+                  style={{
+                    backgroundColor: techStyle.headerBg,
+                    color: techStyle.headerText,
+                    borderBottom: `3px solid ${techStyle.headerBorder}`,
+                  }}
+                >
+                  <strong>{columnLabel(name)}</strong>
+                  <small className="admin-staff-shift">{shiftSummary(staffShifts?.[name])}</small>
+                </div>
+              );
+            })}
+          </div>
+          <div
+            className="admin-cal-row admin-calendar-body"
+            style={{ minWidth: gridMinWidth, height: `${columnHeight}px` }}
+          >
+            <div className="admin-time-axis" aria-hidden="true">
+              {ticks
+                .filter((minute) => minute % 60 === 0)
+                .map((minute) => (
+                  <span
+                    key={minute}
+                    style={{ top: `${((minute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px` }}
+                  >
+                    {hourLabel(minute)}
+                  </span>
+                ))}
+            </div>
+            <div className="admin-cal-lanes">
+              <div className="admin-grid-lines" aria-hidden="true">
+                {ticks.map((minute) => (
+                  <span
+                    className={minute % 60 === 0 ? "is-hour" : ""}
+                    key={minute}
+                    style={{ top: `${((minute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px` }}
+                  />
+                ))}
+              </div>
+              {STAFF.map((staff) => {
+                const techStyle = getPastelStyle(staff);
+                const assigned = bookings.filter((booking) => {
+                  const start = localMinutes(booking.startAt);
+                  if (start < START_MINUTE || start >= endMinute) return false;
+                  return booking.technicians.includes(staff);
+                });
+                const lanes = layoutLanes(
+                  assigned.map((booking) => {
+                    const start = localMinutes(booking.startAt);
+                    return {
+                      id: booking.id,
+                      start,
+                      end: start + Math.max(15, booking.durationMinutes || 30),
+                    };
+                  })
+                );
+                return (
+                  <div
+                    className="admin-cal-lane admin-staff-column"
+                    key={staff}
+                    style={{ backgroundColor: techStyle.workBg }}
+                  >
+                    {ticks.slice(0, -1).map((minute) => {
+                      const working = staffShifts?.[staff]?.some(
+                        (window) => window.startMinute < minute + 30 && window.endMinute > minute
+                      );
+                      return (
+                        <span
+                          className="admin-shift-cell"
+                          key={minute}
+                          aria-hidden="true"
+                          style={{
+                            top: `${((minute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px`,
+                            height: `${HALF_HOUR_HEIGHT}px`,
+                            backgroundColor: working
+                              ? techStyle.workBg
+                              : OFF_HOURS_STYLE.backgroundColor,
+                            color: working ? undefined : OFF_HOURS_STYLE.color,
+                            borderTop:
+                              minute % 60 === 0
+                                ? "1px solid #e5e7eb"
+                                : "1px dashed #eceef0",
+                          }}
+                        />
+                      );
+                    })}
+                    {canCreateBookings &&
+                      ticks.slice(0, -1).map((minute) => (
+                        <button
+                          className="admin-calendar-slot"
+                          type="button"
+                          key={minute}
+                          aria-label={`New ${staff} appointment at ${timeLabel(minute)}`}
+                          style={{
+                            top: `${((minute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px`,
+                            height: `${HALF_HOUR_HEIGHT}px`,
+                            backgroundColor: "transparent",
+                          }}
+                          onClick={() =>
+                            onOpenSlot(
+                              staff,
+                              `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(
+                                minute % 60
+                              ).padStart(2, "0")}`
+                            )
+                          }
+                        />
+                      ))}
+                    {assigned.map((booking) => {
+                      const start = localMinutes(booking.startAt);
+                      const duration = Math.max(15, booking.durationMinutes || 30);
+                      const top = ((start - START_MINUTE) / 30) * HALF_HOUR_HEIGHT;
+                      const height = Math.min(
+                        columnHeight - top,
+                        Math.max(34, (duration / 30) * HALF_HOUR_HEIGHT - 3)
+                      );
+                      const status = statusInfo(booking, checkedOut[booking.id] === true);
+                      const { lane, lanes: laneCount } = lanes.get(booking.id) ?? {
+                        lane: 0,
+                        lanes: 1,
+                      };
+                      return (
+                        <button
+                          type="button"
+                          key={booking.id}
+                          className={`admin-calendar-card ${status.className}`}
+                          style={{
+                            top: `${top}px`,
+                            height: `${height}px`,
+                            left: `calc(${(lane / laneCount) * 100}% + 4px)`,
+                            width: `calc(${100 / laneCount}% - 8px)`,
+                            backgroundColor: techStyle.apptBg,
+                            borderLeft: `4px solid ${techStyle.apptBorder}`,
+                            color: techStyle.apptText,
+                          }}
+                          onClick={() => onSelectBooking(booking)}
+                        >
+                          <strong>
+                            {timeLabel(start)} – {timeLabel(start + duration)}
+                          </strong>
+                          <b>{booking.customerName || "Walk-in guest"}</b>
+                          {booking.otherDateFrom && (
+                            <i className="admin-flag-other-date" title={OTHER_DATE_TITLE}>
+                              Different date · {otherDateLabel(booking.otherDateFrom, false)}
+                            </i>
+                          )}
+                          <small>{serviceSummary(booking)}</small>
+                          <small>
+                            {[
+                              booking.phone,
+                              booking.technicians
+                                .filter((name) => name !== "Unassigned")
+                                .join(", ") || "Unassigned",
+                              booking.estimatedSubtotal !== undefined
+                                ? `$${booking.estimatedSubtotal.toFixed(2)}`
+                                : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </small>
+                          <span>{status.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+            {showNow && (
+              <div
+                className="admin-current-time"
+                aria-label={`Current time ${timeLabel(nowMinute)}`}
+                style={{
+                  position: "absolute",
+                  zIndex: 7,
+                  left: 0,
+                  right: 0,
+                  top: `${((nowMinute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px`,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 0,
+                  transform: "translateY(-50%)",
+                  pointerEvents: "none",
+                  color: "#d93025",
+                  fontSize: 9,
+                }}
+              >
+                <em
+                  style={{
+                    flex: `0 0 ${TIME_AXIS_WIDTH}px`,
+                    width: TIME_AXIS_WIDTH,
+                    boxSizing: "border-box",
+                    paddingRight: 3,
+                    background: "#fff",
+                    fontStyle: "normal",
+                    fontWeight: 600,
+                    textAlign: "right",
+                    whiteSpace: "nowrap",
+                    letterSpacing: "-0.02em",
+                  }}
+                >
+                  {timeLabel(nowMinute).replace(" ", "")}
+                </em>
+                <span
+                  style={{
+                    position: "static",
+                    flex: "0 0 7px",
+                    width: 7,
+                    height: 7,
+                    marginLeft: -4,
+                    borderRadius: "50%",
+                    background: "#e5483b",
+                  }}
+                />
+                <i
+                  aria-hidden="true"
+                  style={{ flex: 1, height: 1, background: "#e5483b" }}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
-
-    {drawerBooking && !isOwner && <AppointmentDrawer open staffNames={[viewerName]} name={drawerBooking.customerName || "Appointment"} phone={drawerBooking.phone} startAt={drawerBooking.startAt} technician={viewerName} status={drawerStatus} busy={assignmentBusy === drawerBooking.id || Boolean(drawerBooking.mergedInto)} onClose={() => setEditor(null)} onTechnicianChange={() => undefined} onStatusChange={(status) => void updateBookingStatus(drawerBooking, status)}>
-      <div className="admin-drawer-services">{drawerBooking.mergedInto && <p className="admin-access-note">This appointment is merged into another bill and cannot be checked out separately.</p>}<div className="admin-drawer-service-heading"><div><span className="admin-drawer-section-label">TICKET</span><h3>Services</h3></div></div>
-        <ul className="admin-readonly-services">{drawerBooking.serviceIds.flatMap((ids, guestIndex) => ids.map((id) => <li key={`${guestIndex}-${id}`}>{serviceById.get(id)?.name ?? id}</li>))}</ul>
-        <p className="admin-access-note">Pricing, discounts and checkout are handled by the owner.</p>
-      </div>
-    </AppointmentDrawer>}
-    {drawerBooking && isOwner && <ServiceEditor staffNames={staffNames} key={`${drawerBooking.id}:${currentMergeChildren.map((item) => item.id).sort().join("|")}`} initialServiceIds={drawerBooking.mergedInto ? drawerBooking.serviceIds : combinedServiceIds} initialAddOns={drawerBooking.mergedInto ? drawerBooking.addOns : combinedAddOns} bookingId={drawerBooking.id} guestNames={drawerBooking.mergedInto ? drawerBooking.guestNames : combinedGuestNames} customerName={drawerBooking.customerName} customerPhone={drawerBooking.phone} startAt={drawerBooking.startAt} technician={drawerTechnician} initialTechnicians={drawerBooking.mergedInto ? drawerBooking.technicians : combinedTechnicians} status={drawerStatus} busy={assignmentBusy === drawerBooking.id || Boolean(drawerBooking.mergedInto)} checkedOut={drawerStatus === "CHECKED_OUT"} squarePayment={drawerBooking.squarePayment} onSyncFromSquare={syncBookingFromSquare} mergeCandidates={mergeCandidates} mergedAppointments={drawerBooking.mergedInto ? [] : currentMergeDetails} mergedInto={drawerBooking.mergedInto} onMergeAppointments={(secondaryBookingIds, bill) => updateAppointmentMerges("merge", drawerBooking.id, secondaryBookingIds, bill)} onUnmergeAppointment={(secondaryBookingId, bill) => updateAppointmentMerges("unmerge", drawerBooking.id, [secondaryBookingId], bill)} onUnmergeAll={() => unmergeAllAppointments(drawerBooking.id)} squareSyncResult={squareMergeStatus?.bookingId === drawerBooking.id ? `Synced to Square · Order ${squareMergeStatus.orderId} · Location ${squareMergeStatus.locationId}` : undefined} paymentAction={editor?.walkIn || drawerBooking.mergedInto ? undefined : <button type="button" className="admin-secondary-button admin-edit-payment-button" onClick={() => setPaymentTarget({ bookingId: drawerBooking.id, title: drawerBooking.customerName || "Appointment", startAt: drawerBooking.startAt, guestNames: combinedGuestNames, technicians: combinedTechnicians, selections: combinedServiceIds, addOns: combinedAddOns, mergedBookingIds: currentMergeDetails.map((item) => item.id) })}>Edit Payment / Mark Paid</button>} onMarkCheckedOut={async () => { await updateBookingStatus(drawerBooking, "CHECKED_OUT"); for (const mergedBooking of currentMergeChildren) await updateBookingStatus(mergedBooking, "CHECKED_OUT"); }} onBillSelectionChange={(serviceIds, addOns) => saveBillingSelection(drawerBooking, serviceIds, addOns)} walkIn={Boolean(editor?.walkIn)} onCancel={() => setEditor(null)} onTechnicianChange={(technician) => void updateBookingTechnician(drawerBooking, technician)} onStatusChange={(status) => void updateBookingStatus(drawerBooking, status)} onSave={saveServices} onBookingCreated={async () => { setEditor(null); await bookings.mutate(); }} />}
-    {paymentTarget && isOwner && <PaymentOverrideDialog target={paymentTarget} staffNames={staffNames} onClose={() => setPaymentTarget(null)} onSaved={(paid) => { if (paid) setCheckedOutStatus(paymentTarget.bookingId); void bookings.mutate(); }} />}
-  </main>;
+  );
 }
