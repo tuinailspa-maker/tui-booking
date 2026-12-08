@@ -1,6 +1,6 @@
 import { getConfiguredTwilioFromNumber, sendSms, TwilioApiError, TwilioConfigurationError } from "@/data/lateCheckin";
 import { prepareRetellCallContact } from "@/data/retellCallContacts";
-import { createRetellCallerVerificationToken, retellAuthError, errorResponse, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readLanguage, readText, RetellApiError } from "@/lib/retell-nail";
+import { createRetellCallerVerificationToken, retellAuthError, errorResponse, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readRequiredLanguage, readText, RetellApiError } from "@/lib/retell-nail";
 
 const smsCopy = {
   en: (url: string) => `Confirm your caller details: ${url}`,
@@ -13,11 +13,11 @@ export async function POST(request: Request) {
   if (authError) return authError;
 
   try {
-    const body = await parseRetellJson(request);
+    const body = await parseRetellJson(request, { requireCallId: true, requireLanguage: true });
     const callId = readCallId(body.call_id)!;
     const callerPhone = normalizeNorthAmericanPhone(readText(body.caller_phone, "caller_phone", 50)!);
     const expectedFromInput = readText(body.expected_from, "expected_from", 50, false);
-    const language = readLanguage(body.language);
+    const language = readRequiredLanguage(body.language);
 
     if (expectedFromInput) {
       const configuredFrom = getConfiguredTwilioFromNumber();

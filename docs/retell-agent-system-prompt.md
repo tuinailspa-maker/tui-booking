@@ -30,6 +30,16 @@ BOOKING AND CUSTOMER HISTORY
 - Never expose webhook secrets, verification tokens, internal errors, or another customer's personal information.
 ```
 
+## `send_popup_link` Custom Function inputs
+
+This repository contains a paste-ready system prompt, not an automated Retell V10 sync/export. Configure this mapping in the Retell Custom Function request body, not as free-form prompt text:
+
+- `call_id`: `{{call_id}}` (the active Retell call ID)
+- `caller_phone`: `{{user_number}}` (the caller number in E.164 format)
+- `language`: the resolved caller language, exactly `VI`, `EN`, or `FR`; do not send an unresolved template value.
+
+The endpoint rejects missing call IDs and missing or unsupported languages, and normalizes the caller phone before sending the SMS.
+
 ## Retell webhook configuration
 
 Configure every Retell function URL under `/api/retell/nail/*` to send `x-retell-webhook-secret` with the server-side `RETELL_WEBHOOK_SECRET` value. Do not place the shared secret in the system prompt or in the SMS link. The customer-facing `/verify-caller` page uses a short-lived signed verification token instead.
