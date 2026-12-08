@@ -26,6 +26,8 @@ export function jsonError(message: string, status: number) {
   return Response.json({ ok: false, error: message }, { status });
 }
 
+const RETELL_SIGNATURE_TOLERANCE_MS = 5 * 60 * 1000;
+
 function matchesRetellSecret(request: Request, secret: string): boolean {
   const supplied = (request.headers.get("x-retell-webhook-secret") ?? "").trim();
   const expectedBytes = Buffer.from(secret);
@@ -33,21 +35,55 @@ function matchesRetellSecret(request: Request, secret: string): boolean {
   return expectedBytes.length === suppliedBytes.length && timingSafeEqual(expectedBytes, suppliedBytes);
 }
 
-export function retellAuthError(request: Request): Response | null {
-  const secret = process.env.RETELL_WEBHOOK_SECRET?.trim();
-  if (!secret) {
+function matchesRetellSignature(rawBody: string, apiKey: string, signature: string): boolean {
+  const match = /^v=(\d+),d=([a-f\d]{64})$/i.exec(signature.trim());
+  if (!match) return false;
+
+  const timestamp = Number(match[1]);
+  if (!Number.isSafeInteger(timestamp) || Math.abs(Date.now() - timestamp) > RETELL_SIGNATURE_TOLERANCE_MS) return false;
+
+  const expectedDigest = createHmac("sha256", apiKey).update(rawBody + match[1], "utf8").digest();
+  const suppliedDigest = Buffer.from(match[2], "hex");
+  return expectedDigest.length === suppliedDigest.length && timingSafeEqual(expectedDigest, suppliedDigest);
+}
+
+export async function retellAuthError(request: Request): Promise<Response | null> {
+  const webhookSecret = process.env.RETELL_WEBHOOK_SECRET?.trim();
+  const apiKey = process.env.RETELL_API_KEY?.trim();
+  const signature = request.headers.get("x-retell-signature");
+
+  if (!webhookSecret && !apiKey) {
     return Response.json(
-      { ok: false, error: "Retell webhook authentication is not configured on the server.", code: "RETELL_WEBHOOK_SECRET_MISSING" },
+      { ok: false, error: "Retell webhook authentication is not configured on the server.", code: "RETELL_AUTH_CONFIG_MISSING" },
       { status: 503 },
     );
   }
-  if (!matchesRetellSecret(request, secret)) {
-    return Response.json(
-      { ok: false, error: "Missing or invalid Retell authentication header.", code: "UNAUTHORIZED_WEBHOOK" },
-      { status: 401 },
-    );
+
+  if (webhookSecret && matchesRetellSecret(request, webhookSecret)) return null;
+
+  if (signature !== null) {
+    if (!apiKey) {
+      return Response.json(
+        { ok: false, error: "RETELL_API_KEY is required to verify x-retell-signature.", code: "RETELL_API_KEY_MISSING" },
+        { status: 503 },
+      );
+    }
+
+    try {
+      const rawBody = await request.clone().text();
+      if (matchesRetellSignature(rawBody, apiKey, signature)) return null;
+    } catch {
+      return Response.json(
+        { ok: false, error: "Retell request signature could not be verified.", code: "INVALID_RETELL_SIGNATURE" },
+        { status: 401 },
+      );
+    }
   }
-  return null;
+
+  return Response.json(
+    { ok: false, error: "Missing or invalid Retell authentication header.", code: "UNAUTHORIZED_WEBHOOK" },
+    { status: 401 },
+  );
 }
 
 type RetellCallerVerificationClaims = {
@@ -113,12 +149,11 @@ export function assertRetellCallerVerificationToken(
   }
 }
 
-export function authorizeRetell(request: Request): boolean {
-  const secret = process.env.RETELL_WEBHOOK_SECRET?.trim();
-  return Boolean(secret && matchesRetellSecret(request, secret));
+export async function authorizeRetell(request: Request): Promise<boolean> {
+  return (await retellAuthError(request)) === null;
 }
 
-export function authorizeRetellConfigured(request: Request): boolean {
+export async function authorizeRetellConfigured(request: Request): Promise<boolean> {
   return authorizeRetell(request);
 }
 

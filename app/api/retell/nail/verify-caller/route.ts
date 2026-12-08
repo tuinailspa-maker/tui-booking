@@ -2,7 +2,7 @@ import { getPendingRetellCallContact, saveVerifiedRetellCallContact } from "@/da
 import { errorResponse, findOrCreateSquareCustomer, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readLanguage, readText, requireSquareLocation, retellAuthError } from "@/lib/retell-nail";
 
 export async function POST(request: Request) {
-  const authError = retellAuthError(request);
+  const authError = await retellAuthError(request);
   if (authError) return authError;
   try {
     const body = await parseRetellJson(request);
