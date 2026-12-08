@@ -40,6 +40,11 @@ This repository contains a paste-ready system prompt, not an automated Retell V1
 
 The endpoint rejects missing call IDs and missing or unsupported languages, and normalizes the caller phone before sending the SMS.
 
-## Retell webhook configuration
+## Retell request authentication
 
-Configure every Retell function URL under `/api/retell/nail/*` to send `x-retell-webhook-secret` with the server-side `RETELL_WEBHOOK_SECRET` value. Do not place the shared secret in the system prompt or in the SMS link. The customer-facing `/verify-caller` page uses a short-lived signed verification token instead.
+The `/api/retell/nail/*` routes accept either supported authentication method:
+
+- For Custom Functions configured with a shared header, send `x-retell-webhook-secret` with the server-side `RETELL_WEBHOOK_SECRET` value.
+- For Retell-signed requests, send `x-retell-signature` and configure `RETELL_API_KEY` with the Retell API key marked for webhook verification. The signature is checked against the raw request body and its timestamp, which must be within five minutes.
+
+Keep both credentials in server environment variables; never put them in the system prompt or SMS link. This repository has no `proxy.ts` or `middleware.ts` that rewrites or removes request headers. The customer-facing `/verify-caller` page uses a separate short-lived signed verification token.

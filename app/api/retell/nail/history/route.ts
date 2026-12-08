@@ -65,7 +65,7 @@ async function readServiceNames(bookings: SquareBooking[]) {
 }
 
 export async function POST(request: Request) {
-  const authError = retellAuthError(request);
+  const authError = await retellAuthError(request);
   if (authError) return authError;
   try {
     const body = await parseRetellJson(request);

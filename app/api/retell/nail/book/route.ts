@@ -6,7 +6,7 @@ type SquareAvailability = { start_at?: string; appointment_segments?: { team_mem
 type SquareBooking = { id: string; version?: number; start_at?: string; status?: string; appointment_segments?: { duration_minutes?: number; team_member_id?: string; service_variation_id?: string }[] };
 
 export async function POST(request: Request) {
-  const authError = retellAuthError(request);
+  const authError = await retellAuthError(request);
   if (authError) return authError;
   try {
     const body = await parseRetellJson(request);
