@@ -117,8 +117,10 @@ const DEFAULT_PASTEL_STYLE: PastelTechStyle = {
 };
 
 const OFF_HOURS_STYLE: CSSProperties = {
-  backgroundColor: "#262320",
-  color: "#8E847B",
+  backgroundColor: "#F4F3F1",
+  backgroundImage: "repeating-linear-gradient(135deg, rgba(0,0,0,0.025) 0px, rgba(0,0,0,0.025) 6px, transparent 6px, transparent 12px)",
+  color: "#9A958E",
+  border: "1px solid #E5E2DC",
 };
 
 function getPastelStyle(name: string): PastelTechStyle {
@@ -389,6 +391,7 @@ export function AppointmentCalendar({
             </div>
             {STAFF.map((name) => {
               const techStyle = getPastelStyle(name);
+              const shiftWindows = staffShifts?.[name] ?? [];
               return (
                 <div
                   className="admin-cal-lane admin-staff-header"
@@ -401,7 +404,9 @@ export function AppointmentCalendar({
                   }}
                 >
                   <strong>{columnLabel(name)}</strong>
-                  <small className="admin-staff-shift">{shiftSummary(staffShifts?.[name] ?? [])}</small>
+                  <small className="admin-staff-shift" style={{ color: shiftWindows.length ? undefined : OFF_HOURS_STYLE.color }}>
+                    {shiftSummary(shiftWindows)}
+                  </small>
                 </div>
               );
             })}
@@ -471,11 +476,14 @@ export function AppointmentCalendar({
                             backgroundColor: working
                               ? techStyle.workBg
                               : OFF_HOURS_STYLE.backgroundColor,
+                            backgroundImage: working ? undefined : OFF_HOURS_STYLE.backgroundImage,
                             color: working ? undefined : OFF_HOURS_STYLE.color,
-                            borderTop:
-                              minute % 60 === 0
+                            border: working ? undefined : OFF_HOURS_STYLE.border,
+                            borderTop: working
+                              ? minute % 60 === 0
                                 ? "1px solid #e5e7eb"
-                                : "1px dashed #eceef0",
+                                : "1px dashed #eceef0"
+                              : OFF_HOURS_STYLE.border,
                           }}
                         />
                       );

@@ -199,7 +199,7 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
   const isOwner = viewerRole === "owner";
   const viewerName = session.data?.name ?? "";
   const bookingKey = isAuthenticated && date ? `/api/admin/bookings?date=${encodeURIComponent(date)}` : null;
-  const bookings = useSWR<BookingPayload, FetchError>(bookingKey, jsonFetcher, { revalidateOnFocus: true, refreshInterval: 60000 });
+  const bookings = useSWR<BookingPayload, FetchError>(bookingKey, jsonFetcher, { revalidateOnFocus: true, refreshInterval: 8000 });
   const mergeData = useSWR<MergePayload, FetchError>(isAuthenticated ? "/api/admin/booking-merges" : null, jsonFetcher, { revalidateOnFocus: true, refreshInterval: 60000 });
   useSquareSync(() => { void bookings.mutate(); void mergeData.mutate(); });
   const staffRoster = bookings.data?.staff?.length ? bookings.data.staff : FALLBACK_STAFF;
