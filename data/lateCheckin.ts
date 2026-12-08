@@ -10,6 +10,7 @@ export const LATE_AFTER_MINUTES = 10;
 // Ignore appointments that started long ago so a fresh deploy doesn't text everyone from this morning.
 export const LATE_WINDOW_MINUTES = 120;
 export const CANCEL_CALLBACK_PREFIX = "cancel:";
+export const PUSH_15_CALLBACK_PREFIX = "push15:";
 const INACTIVE_STATUSES = ["CANCELLED_BY_CUSTOMER", "CANCELLED_BY_SELLER", "DECLINED", "COMPLETED", "NO_SHOW"];
 
 export type SquareBooking = {
@@ -19,7 +20,7 @@ export type SquareBooking = {
   start_at?: string;
   customer_id?: string;
   seller_note?: string;
-  appointment_segments?: { team_member_id?: string }[];
+  appointment_segments?: { team_member_id?: string; service_variation_id?: string; service_variation_version?: number; duration_minutes?: number }[];
 };
 type SquareCustomer = { id: string; given_name?: string; family_name?: string; phone_number?: string };
 
@@ -257,10 +258,10 @@ export async function telegram<T = unknown>(method: string, payload: Record<stri
   return data.result as T;
 }
 
-export function lateSmsBody(name: string, time: string) {
+export function lateSmsBody(name: string, time: string, actionUrl: string) {
   const first = name.split(/\s+/)[0];
   return [
-    `Hi ${first}, this is Tui Nail Spa. Your appointment was at ${time} and we haven't seen you yet. Are you on your way? Please reply to let us know.`,
-    `Bonjour ${first}, ici Tui Nail Spa. Votre rendez-vous était à ${time} et nous ne vous avons pas encore vu(e). Êtes-vous en route? Merci de nous répondre.`,
+    `Hi ${first}, this is Tui Nail Spa. Your appointment was at ${time} and we haven't seen you yet. Choose an option: move it 15 minutes, cancel, or book another time: ${actionUrl}`,
+    `Bonjour ${first}, ici Tui Nail Spa. Votre rendez-vous était à ${time} et nous ne vous avons pas encore vu(e). Choisissez une option : le décaler de 15 minutes, l'annuler ou reprendre rendez-vous : ${actionUrl}`,
   ].join("\n\n");
 }

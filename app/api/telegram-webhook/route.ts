@@ -1,11 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
-import { CANCEL_CALLBACK_PREFIX, type SquareBooking, square, telegram } from "@/data/lateCheckin";
+import { CANCEL_CALLBACK_PREFIX, PUSH_15_CALLBACK_PREFIX, telegram } from "@/data/lateCheckin";
+import { claimLateAction, executeLateAction, finishLateAction, notifyOwnerLateAction, releaseLateAction, type LateAction } from "@/data/lateActions";
 
 type CallbackQuery = {
   id: string;
   data?: string;
-  from?: { id?: number };
   message?: { message_id: number; text?: string; chat?: { id?: number } };
 };
 
@@ -19,7 +19,7 @@ const ok = () => NextResponse.json({ ok: true });
 
 export async function POST(request: Request) {
   const webhookSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
-  if (webhookSecret && !safeEqual(request.headers.get("x-telegram-bot-api-secret-token") ?? "", webhookSecret)) {
+  if (!webhookSecret || !safeEqual(request.headers.get("x-telegram-bot-api-secret-token") ?? "", webhookSecret)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const ownerChatId = process.env.OWNER_CHAT_ID;
@@ -33,34 +33,49 @@ export async function POST(request: Request) {
     return ok();
   }
 
-  const bookingId = callback.data?.startsWith(CANCEL_CALLBACK_PREFIX) ? callback.data.slice(CANCEL_CALLBACK_PREFIX.length) : "";
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(bookingId) || !callback.message) {
+  const action: LateAction | null = callback.data?.startsWith(CANCEL_CALLBACK_PREFIX)
+    ? "cancel"
+    : callback.data?.startsWith(PUSH_15_CALLBACK_PREFIX) ? "push15" : null;
+  const prefix = action === "cancel" ? CANCEL_CALLBACK_PREFIX : PUSH_15_CALLBACK_PREFIX;
+  const bookingId = action ? callback.data!.slice(prefix.length) : "";
+  if (!action || !/^[A-Za-z0-9_-]{1,64}$/.test(bookingId) || !callback.message) {
     await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Unknown action." }).catch(() => undefined);
     return ok();
   }
 
   const originalText = callback.message.text ?? "";
   try {
-    const current = await square<{ booking?: SquareBooking }>(`/bookings/${encodeURIComponent(bookingId)}`);
-    const booking = current.booking;
-    if (!booking || typeof booking.version !== "number") throw new Error("Booking not found on Square.");
-    const alreadyCancelled = ["CANCELLED_BY_CUSTOMER", "CANCELLED_BY_SELLER", "DECLINED"].includes(booking.status ?? "");
-    if (!alreadyCancelled) {
-      await square(`/bookings/${encodeURIComponent(bookingId)}/cancel`, "POST", {
-        idempotency_key: `tui-late-cancel-${bookingId}-${booking.version}`,
-        booking_version: booking.version,
-      });
+    if (!(await claimLateAction(bookingId, action))) {
+      await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "This appointment action was already completed or is in progress.", show_alert: true }).catch(() => undefined);
+      return ok();
     }
+    try {
+      await executeLateAction(bookingId, action);
+    } catch (error) {
+      await releaseLateAction(bookingId, action).catch(() => undefined);
+      throw error;
+    }
+    await finishLateAction(bookingId, action).catch((error) => {
+      console.error("Telegram late action completion record failed:", error instanceof Error ? error.message : error);
+    });
+    const status = action === "push15"
+      ? "✅ Owner moved the late appointment +15 minutes on Square. / Chủ tiệm đã dời hẹn +15 phút trên Square."
+      : "✅ Owner cancelled the late appointment on Square. / Chủ tiệm đã hủy lịch trễ trên Square.";
     await telegram("editMessageText", {
       chat_id: chatId,
       message_id: callback.message.message_id,
-      text: `${originalText}\n\n✅ Đã hủy lịch thành công trên Square`,
-    });
-    await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "✅ Đã hủy" }).catch(() => undefined);
+      text: `${originalText}\n\n${status}`,
+      reply_markup: { inline_keyboard: [[{ text: "📅 Đặt lịch mới / Book again", url: "https://book.tuinailspa.ca" }]] },
+    }).catch((error) => console.error("Telegram late message update failed:", error instanceof Error ? error.message : error));
+    await notifyOwnerLateAction(bookingId, status);
+    await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: action === "push15" ? "Moved +15 minutes" : "Cancelled" }).catch(() => undefined);
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Cancel failed.";
-    console.error("Telegram cancel failed:", message);
-    await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: `Lỗi: ${message}`.slice(0, 200), show_alert: true }).catch(() => undefined);
+    const message = error instanceof Error ? error.message : "Action failed.";
+    console.error("Telegram late action failed:", message);
+    const translated = message === "NEXT_SLOT_UNAVAILABLE"
+      ? "Next 15-minute slot unavailable / Le prochain créneau de 15 minutes est indisponible."
+      : `Lỗi: ${message}`;
+    await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: translated.slice(0, 200), show_alert: true }).catch(() => undefined);
   }
   return ok();
 }

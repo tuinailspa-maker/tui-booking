@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   CANCEL_CALLBACK_PREFIX,
+  PUSH_15_CALLBACK_PREFIX,
   LATE_AFTER_MINUTES,
   bookingServices,
   bookingTechnicians,
@@ -16,6 +17,7 @@ import {
   telegram,
   torontoTime,
 } from "@/data/lateCheckin";
+import { BOOKING_URL, issueLateActionToken, LATE_ACTION_URL } from "@/data/lateActions";
 
 export const maxDuration = 60;
 
@@ -44,7 +46,10 @@ export async function GET(request: Request) {
 
         if (phone) {
           try {
-            await sendSms(phone, lateSmsBody(name, time));
+            const token = await issueLateActionToken(booking.id);
+            if (!token) throw new Error("Could not issue a fresh late-action link for this appointment.");
+            const actionUrl = `${LATE_ACTION_URL}?id=${encodeURIComponent(booking.id)}&token=${encodeURIComponent(token)}`;
+            await sendSms(phone, lateSmsBody(name, time, actionUrl));
             outcome.sms = true;
           } catch (error) {
             outcome.error = error instanceof TwilioApiError ? error.twilioMessage : error instanceof Error ? error.message : "SMS failed.";
@@ -67,7 +72,13 @@ export async function GET(request: Request) {
           await telegram("sendMessage", {
             chat_id: ownerChatId,
             text,
-            reply_markup: { inline_keyboard: [[{ text: "❌ Hủy lịch trên Square", callback_data: `${CANCEL_CALLBACK_PREFIX}${booking.id}` }]] },
+            reply_markup: { inline_keyboard: [
+              [
+                { text: "❌ Hủy lịch trên Square", callback_data: `${CANCEL_CALLBACK_PREFIX}${booking.id}` },
+                { text: "⏰ Dời hẹn +15 phút", callback_data: `${PUSH_15_CALLBACK_PREFIX}${booking.id}` },
+              ],
+              [{ text: "📅 Đặt lịch mới / Book again", url: BOOKING_URL }],
+            ] },
           });
           outcome.telegram = true;
         }
