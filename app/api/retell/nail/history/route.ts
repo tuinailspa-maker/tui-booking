@@ -1,5 +1,5 @@
 import { findVerifiedRetellCallContact } from "@/data/retellCallContacts";
-import { errorResponse, authorizeRetell, findSquareCustomerByPhone, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
+import { errorResponse, retellAuthError, findSquareCustomerByPhone, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
 
 const SIX_MONTHS_MS = 183 * 24 * 60 * 60 * 1000;
 const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
@@ -65,7 +65,8 @@ async function readServiceNames(bookings: SquareBooking[]) {
 }
 
 export async function POST(request: Request) {
-  if (!authorizeRetell(request)) return Response.json({ ok: false, error: "Unauthorized webhook request." }, { status: 401 });
+  const authError = retellAuthError(request);
+  if (authError) return authError;
   try {
     const body = await parseRetellJson(request);
     const callId = readCallId(body.call_id, false);

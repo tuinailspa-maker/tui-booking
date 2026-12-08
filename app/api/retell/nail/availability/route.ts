@@ -1,4 +1,4 @@
-import { errorResponse, authorizeRetell, findService, getEligibleTeamMembers, getLiveService, isValidDate, parseRetellJson, parsePreferredTime, readCategory, readText, requireSquareLocation, RetellApiError, squareRequest, torontoDateTimeToIso } from "@/lib/retell-nail";
+import { errorResponse, retellAuthError, findService, getEligibleTeamMembers, getLiveService, isValidDate, parseRetellJson, parsePreferredTime, readCategory, readText, requireSquareLocation, RetellApiError, squareRequest, torontoDateTimeToIso } from "@/lib/retell-nail";
 import { SQUARE_NAIL_TIME_ZONE } from "@/lib/square-nail-map";
 
 type SquareAvailability = {
@@ -7,7 +7,8 @@ type SquareAvailability = {
 };
 
 export async function POST(request: Request) {
-  if (!authorizeRetell(request)) return Response.json({ ok: false, error: "Unauthorized webhook request." }, { status: 401 });
+  const authError = retellAuthError(request);
+  if (authError) return authError;
   try {
     const body = await parseRetellJson(request);
     const category = readCategory(body.service_category);
