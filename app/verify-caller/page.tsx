@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, Suspense } from "react";
+import React, { useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 
 type Lang = "en" | "fr" | "vi";
@@ -68,18 +68,12 @@ function PopupForm() {
   const [lang, setLang] = useState<Lang>(
     ["en", "fr", "vi"].includes(qLang) ? qLang : "vi"
   );
-  const [callId, setCallId] = useState("");
+  const callId = params.get("call_id") || "";
   const [name, setName] = useState("");
-  const [phone, setPhone] = useState("");
+  const [phone, setPhone] = useState(() => params.get("phone") || "");
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(false);
   const [err, setErr] = useState("");
-
-  useEffect(() => {
-    setCallId(params.get("call_id") || `call_${Date.now()}`);
-    const p = params.get("phone");
-    if (p) setPhone(p);
-  }, [params]);
 
   const t = TEXT[lang];
 
@@ -99,6 +93,7 @@ function PopupForm() {
           call_id: callId,
           customer_name: name.trim(),
           customer_phone: phone.trim(),
+          lang,
         }),
       });
       const data = await res.json();
@@ -106,8 +101,8 @@ function PopupForm() {
         throw new Error(data?.error || "Error");
       }
       setDone(true);
-    } catch (e: any) {
-      setErr(e?.message || "Error");
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "Error");
     } finally {
       setLoading(false);
     }
@@ -125,7 +120,7 @@ function PopupForm() {
                 type="button"
                 onClick={() => setLang(l)}
                 className={`px-2 py-1 text-xs font-semibold rounded-md ${
-                  lang === l ? "bg-slate-900 text-white" : "text-slate-600"
+                  lang === l ? "bg-slate-900 !text-white" : "text-slate-600"
                 }`}
               >
                 {l.toUpperCase()}
@@ -150,10 +145,11 @@ function PopupForm() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="verification-name" className="block text-xs font-medium text-slate-700 mb-1">
                 {t.nameLabel}
               </label>
               <input
+                id="verification-name"
                 type="text"
                 autoFocus
                 value={name}
@@ -164,10 +160,11 @@ function PopupForm() {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
+              <label htmlFor="verification-phone" className="block text-xs font-medium text-slate-700 mb-1">
                 {t.phoneLabel}
               </label>
               <input
+                id="verification-phone"
                 type="tel"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
@@ -181,7 +178,7 @@ function PopupForm() {
             <button
               type="submit"
               disabled={loading}
-              className="w-full rounded-xl bg-slate-900 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+              className="w-full rounded-xl bg-slate-900 py-2.5 text-sm font-semibold !text-white disabled:opacity-50"
             >
               {loading ? t.sending : t.btn}
             </button>

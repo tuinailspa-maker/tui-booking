@@ -1,30 +1,14 @@
 import { createHash } from "node:crypto";
 import { findVerifiedRetellCallContact } from "@/data/retellCallContacts";
-import { errorResponse, authorizeRetell, findService, getEligibleTeamMembers, getLiveService, isRepairTimeAllowed, matchTeamById, normalizeNorthAmericanPhone, parseJson, parseStartAt, readCallId, readCategory, readLanguage, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
+import { errorResponse, authorizeRetell, findOrCreateSquareCustomer, findService, getEligibleTeamMembers, getLiveService, isRepairTimeAllowed, matchTeamById, normalizeNorthAmericanPhone, parseRetellJson, parseStartAt, readCallId, readCategory, readLanguage, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
 
-type SquareCustomer = { id: string };
 type SquareAvailability = { start_at?: string; appointment_segments?: { team_member_id?: string; duration_minutes?: number }[] };
 type SquareBooking = { id: string; start_at?: string; status?: string; appointment_segments?: { duration_minutes?: number; team_member_id?: string; service_variation_id?: string }[] };
-
-async function findOrCreateCustomer(name: string, phone: string, note?: string) {
-  const search = await squareRequest<{ customers?: { id: string; phone_number?: string }[] }>("/customers/search", {
-    method: "POST",
-    body: JSON.stringify({ query: { filter: { phone_number: { exact: phone } } }, limit: 10 }),
-  });
-  const existing = search.customers?.find((customer) => customer.phone_number === phone) ?? search.customers?.[0];
-  if (existing) return existing;
-  const [givenName, ...familyParts] = name.split(/\s+/);
-  const created = await squareRequest<{ customer: SquareCustomer }>("/customers", {
-    method: "POST",
-    body: JSON.stringify({ idempotency_key: createHash("sha256").update(`customer:${phone}`).digest("hex"), given_name: givenName, family_name: familyParts.join(" ") || undefined, phone_number: phone, note }),
-  });
-  return created.customer;
-}
 
 export async function POST(request: Request) {
   if (!authorizeRetell(request)) return Response.json({ ok: false, error: "Unauthorized webhook request." }, { status: 401 });
   try {
-    const body = await parseJson(request);
+    const body = await parseRetellJson(request);
     const callId = readCallId(body.call_id, false);
     const verifiedContact = callId ? await findVerifiedRetellCallContact(callId) : null;
     const customerName = verifiedContact?.customerName ?? readText(body.customer_name, "customer_name", 120)!;
@@ -69,7 +53,7 @@ export async function POST(request: Request) {
       throw new RetellApiError("The selected technician is not allowed for this waxing service.", 400);
     }
 
-    const customer = await findOrCreateCustomer(customerName, customerPhone, notes);
+    const customer = await findOrCreateSquareCustomer(customerName, customerPhone, notes);
     const booking = await squareRequest<{ booking: SquareBooking }>("/bookings", {
       method: "POST",
       body: JSON.stringify({
