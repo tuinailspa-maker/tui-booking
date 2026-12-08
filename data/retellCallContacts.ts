@@ -51,17 +51,25 @@ export async function saveVerifiedRetellCallContact(callId: string, customerName
   const [updated] = await reportsDb
     .update(retellCallContacts)
     .set({ customerName, customerPhone, updatedAt: new Date() })
-    .where(and(eq(retellCallContacts.callId, callId), eq(retellCallContacts.customerPhone, customerPhone)))
+    .where(and(
+      eq(retellCallContacts.callId, callId),
+      eq(retellCallContacts.customerPhone, customerPhone),
+      eq(retellCallContacts.customerName, ""),
+    ))
     .returning({ customerName: retellCallContacts.customerName, customerPhone: retellCallContacts.customerPhone });
 
   if (updated) return updated;
 
   const [existing] = await reportsDb
-    .select({ callId: retellCallContacts.callId })
+    .select({ customerName: retellCallContacts.customerName, customerPhone: retellCallContacts.customerPhone })
     .from(retellCallContacts)
     .where(eq(retellCallContacts.callId, callId))
     .limit(1);
 
   if (!existing) throw new RetellApiError("This verification link is invalid or expired.", 404);
-  throw new RetellApiError("The submitted phone number does not match the number that received this link.", 409);
+  if (existing.customerPhone !== customerPhone) {
+    throw new RetellApiError("The submitted phone number does not match the number that received this link.", 409);
+  }
+  if (existing.customerName === customerName) return existing;
+  throw new RetellApiError("Caller verification was already completed for this call.", 409);
 }

@@ -14,6 +14,7 @@ const TEXT: Record<
     namePlaceholder: string;
     phoneLabel: string;
     phonePlaceholder: string;
+    phoneHelp: string;
     btn: string;
     sending: string;
     doneTitle: string;
@@ -28,6 +29,7 @@ const TEXT: Record<
     namePlaceholder: "e.g., Minh Nguyen",
     phoneLabel: "Phone",
     phonePlaceholder: "+1 514 000 0000",
+    phoneHelp: "Use the same number that received this text.",
     btn: "Confirm",
     sending: "Sending...",
     doneTitle: "Got it!",
@@ -41,6 +43,7 @@ const TEXT: Record<
     namePlaceholder: "ex. : Minh Nguyen",
     phoneLabel: "Téléphone",
     phonePlaceholder: "+1 514 000 0000",
+    phoneHelp: "Utilisez le même numéro que celui qui a reçu ce SMS.",
     btn: "Confirmer",
     sending: "Envoi...",
     doneTitle: "C'est noté !",
@@ -54,6 +57,7 @@ const TEXT: Record<
     namePlaceholder: "VD: Minh",
     phoneLabel: "Số phone",
     phonePlaceholder: "+1 514 000 0000",
+    phoneHelp: "Vui lòng dùng số điện thoại đã nhận tin nhắn này.",
     btn: "Xác nhận",
     sending: "Đang gửi...",
     doneTitle: "Đã nhận!",
@@ -64,13 +68,14 @@ const TEXT: Record<
 
 function PopupForm() {
   const params = useSearchParams();
-  const qLang = (params.get("lang") as Lang) || "vi";
+  const queryLanguage = (params.get("language") ?? params.get("lang") ?? "vi").toLowerCase();
   const [lang, setLang] = useState<Lang>(
-    ["en", "fr", "vi"].includes(qLang) ? qLang : "vi"
+    ["en", "fr", "vi"].includes(queryLanguage) ? queryLanguage as Lang : "vi"
   );
   const callId = params.get("call_id") || "";
+  const verificationToken = params.get("verification_token") || "";
   const [name, setName] = useState("");
-  const [phone, setPhone] = useState(() => params.get("phone") || "");
+  const [phone, setPhone] = useState(() => params.get("caller_phone") || params.get("phone") || "");
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(false);
   const [err, setErr] = useState("");
@@ -86,14 +91,15 @@ function PopupForm() {
     }
     setLoading(true);
     try {
-      const res = await fetch("/api/retell/nail/verify-caller", {
+      const res = await fetch("/api/verify-caller", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           call_id: callId,
           customer_name: name.trim(),
-          customer_phone: phone.trim(),
-          lang,
+          caller_phone: phone.trim(),
+          language: lang,
+          verification_token: verificationToken,
         }),
       });
       const data = await res.json();
@@ -171,9 +177,10 @@ function PopupForm() {
                 placeholder={t.phonePlaceholder}
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
               />
+              <p className="mt-1 text-xs text-slate-500">{t.phoneHelp}</p>
             </div>
 
-            {err && <p className="text-xs text-red-600">{err}</p>}
+            {err && <p className="text-xs text-red-600" role="alert">{err}</p>}
 
             <button
               type="submit"

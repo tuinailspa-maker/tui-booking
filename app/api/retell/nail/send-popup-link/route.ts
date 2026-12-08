@@ -1,6 +1,6 @@
 import { getConfiguredTwilioFromNumber, sendSms, TwilioApiError, TwilioConfigurationError } from "@/data/lateCheckin";
 import { prepareRetellCallContact } from "@/data/retellCallContacts";
-import { retellAuthError, errorResponse, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readLanguage, readText, RetellApiError } from "@/lib/retell-nail";
+import { createRetellCallerVerificationToken, retellAuthError, errorResponse, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readLanguage, readText, RetellApiError } from "@/lib/retell-nail";
 
 const smsCopy = {
   en: (url: string) => `Confirm your caller details: ${url}`,
@@ -33,14 +33,33 @@ export async function POST(request: Request) {
       }
     }
 
+    const twilioPhoneNumber = process.env.TWILIO_PHONE_NUMBER?.trim();
+    if (!twilioPhoneNumber) throw new RetellApiError("TWILIO_PHONE_NUMBER is not configured.", 503);
+    let twilioPhoneE164: string;
+    try {
+      twilioPhoneE164 = normalizeNorthAmericanPhone(twilioPhoneNumber);
+    } catch {
+      throw new RetellApiError("TWILIO_PHONE_NUMBER is not a valid North American phone number.", 503);
+    }
+    if (twilioPhoneE164 !== "+14385333868") {
+      throw new RetellApiError("TWILIO_PHONE_NUMBER does not match the configured Tui Nail & Spa sender.", 503);
+    }
+
+    const verificationToken = createRetellCallerVerificationToken({
+      callId,
+      callerPhone,
+      language,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+    });
     const shouldSend = await prepareRetellCallContact(callId, callerPhone);
 
     if (!shouldSend) return Response.json({ ok: true, sms: { sent: false, reason: "already_sent" } });
 
     const link = new URL("https://book.tuinailspa.ca/verify-caller");
     link.searchParams.set("call_id", callId);
-    link.searchParams.set("phone", callerPhone);
-    link.searchParams.set("lang", language);
+    link.searchParams.set("caller_phone", callerPhone);
+    link.searchParams.set("language", language.toUpperCase());
+    link.searchParams.set("verification_token", verificationToken);
     const message = await sendSms(callerPhone, smsCopy[language](link.toString()));
 
     return Response.json({ ok: true, sms: { sent: true, ...message } });
