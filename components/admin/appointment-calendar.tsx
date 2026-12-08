@@ -401,7 +401,7 @@ export function AppointmentCalendar({
                   }}
                 >
                   <strong>{columnLabel(name)}</strong>
-                  <small className="admin-staff-shift">{shiftSummary(staffShifts?.[name])}</small>
+                  <small className="admin-staff-shift">{shiftSummary(staffShifts?.[name] ?? [])}</small>
                 </div>
               );
             })}
@@ -434,6 +434,7 @@ export function AppointmentCalendar({
               </div>
               {STAFF.map((staff) => {
                 const techStyle = getPastelStyle(staff);
+                const shiftWindows = staffShifts?.[staff] ?? [];
                 const assigned = bookings.filter((booking) => {
                   const start = localMinutes(booking.startAt);
                   if (start < START_MINUTE || start >= endMinute) return false;
@@ -456,7 +457,7 @@ export function AppointmentCalendar({
                     style={{ backgroundColor: techStyle.workBg }}
                   >
                     {ticks.slice(0, -1).map((minute) => {
-                      const working = staffShifts?.[staff]?.some(
+                      const working = shiftWindows.some(
                         (window) => window.startMinute < minute + 30 && window.endMinute > minute
                       );
                       return (
