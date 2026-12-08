@@ -208,9 +208,9 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
   // Đồng bộ ca làm việc của từng thợ theo ngày (kết hợp dữ liệu Square nếu API trả về)
   const staffShiftsForDate = useMemo(() => {
     const baseShifts = buildWeeklyShiftsForDate(date);
-    if (!bookings.data?.shifts) return baseShifts;
-    return { ...baseShifts, ...bookings.data.shifts };
-  }, [date, bookings.data?.shifts]);
+    if (bookings.data?.date !== date || !bookings.data.shifts) return baseShifts;
+    return bookings.data.shifts;
+  }, [date, bookings.data?.date, bookings.data?.shifts]);
 
   const sourceBookings = [...(bookings.data?.date === date ? bookings.data.bookings : []), ...walkIns.filter((item) => formatAppointmentDate(item.startAt).date === date)];
   const sourceById = new Map(sourceBookings.map((booking) => [booking.id, booking]));
@@ -361,6 +361,7 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
       await bookings.mutate();
       return;
     }
+    await bookings.mutate();
     setDaySyncing(true);
     setDaySyncResult(null);
     try {
