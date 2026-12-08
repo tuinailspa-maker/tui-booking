@@ -44,7 +44,6 @@ The endpoint rejects missing call IDs and missing or unsupported languages, and 
 
 The `/api/retell/nail/*` routes accept either supported authentication method:
 
-- For Custom Functions configured with a shared header, send `x-retell-webhook-secret` with the server-side `RETELL_WEBHOOK_SECRET` value.
-- For Retell-signed requests, send `x-retell-signature` and configure `RETELL_API_KEY` with the Retell API key marked for webhook verification. The signature is checked against the raw request body and its timestamp, which must be within five minutes.
-
-Keep both credentials in server environment variables; never put them in the system prompt or SMS link. This repository has no `proxy.ts` or `middleware.ts` that rewrites or removes request headers. The customer-facing `/verify-caller` page uses a separate short-lived signed verification token.
+- Every `/api/retell/nail/*` Custom Function request must send `x-retell-webhook-secret` with the server-side `RETELL_WEBHOOK_SECRET` value. Missing or invalid values are rejected; a missing server secret returns HTTP 503.
+- The customer-facing `/verify-caller` page uses a separate short-lived signed verification token and submits to `/api/verify-caller`; do not expose the webhook secret in the SMS link.
+- `send_popup_link` accepts the active `call_id`, caller phone and `lang` (or `language`); the SMS link carries `call_id`, `phone`, `lang`, and a short-lived verification token.
