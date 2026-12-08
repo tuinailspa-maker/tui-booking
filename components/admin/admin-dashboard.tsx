@@ -208,8 +208,10 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
   // Đồng bộ ca làm việc của từng thợ theo ngày (kết hợp dữ liệu Square nếu API trả về)
   const staffShiftsForDate = useMemo(() => {
     const baseShifts = buildWeeklyShiftsForDate(date);
-    if (bookings.data?.date !== date || !bookings.data.shifts) return baseShifts;
-    return bookings.data.shifts;
+    const squareShifts = bookings.data?.date === date ? bookings.data.shifts : undefined;
+    if (squareShifts === undefined) return baseShifts;
+    const names = new Set([...Object.keys(baseShifts), ...Object.keys(squareShifts)]);
+    return Object.fromEntries(Array.from(names, (name) => [name, squareShifts[name] ?? []]));
   }, [date, bookings.data?.date, bookings.data?.shifts]);
 
   const sourceBookings = [...(bookings.data?.date === date ? bookings.data.bookings : []), ...walkIns.filter((item) => formatAppointmentDate(item.startAt).date === date)];
@@ -356,12 +358,12 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
     return typeof result.squareOrderId === "string" ? result.squareOrderId : undefined;
   }
 
-  async function syncSquareDay() {
+  async function syncSquareDay(revalidateBookings = true) {
     if (!isOwner) {
-      await bookings.mutate();
+      if (revalidateBookings) await bookings.mutate();
       return;
     }
-    await bookings.mutate();
+    if (revalidateBookings) await bookings.mutate();
     setDaySyncing(true);
     setDaySyncResult(null);
     try {
@@ -529,7 +531,10 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
         viewerLabel={isOwner ? (viewerName && viewerName !== "Owner" ? `${viewerName} · Owner` : "Owner") : `${viewerName || "Staff"} · Technician`}
         syncState={bookings.error ? "error" : bookings.isLoading ? "syncing" : "ok"}
         isRefreshing={bookings.isValidating || daySyncing}
-        onRefresh={() => void syncSquareDay()}
+        onRefresh={() => {
+          void bookings.mutate();
+          void syncSquareDay(false);
+        }}
         refreshLabel={isOwner ? "Sync Square for this day" : undefined}
         onLock={logOut}
         onNewBooking={() => openWalkInEditor()}

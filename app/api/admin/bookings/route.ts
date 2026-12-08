@@ -86,9 +86,12 @@ function mergeShiftWindows(windows: StaffShiftWindow[]): StaffShiftWindow[] {
   return merged;
 }
 
-async function fetchDailyStaffShifts(date: string, startAt: Date, endAt: Date): Promise<StaffShiftsMap> {
+async function fetchDailyStaffShifts(date: string, startAt: Date, endAt: Date, customerBookings: SquareBooking[]): Promise<StaffShiftsMap> {
   const fallback = buildWeeklyShiftsForDate(date);
   const entries = await Promise.all(SHIFT_STAFF.map(async ({ name, teamMemberId }) => {
+    const hasCustomerBooking = customerBookings.some((booking) =>
+      Boolean(booking.customer_id) && booking.appointment_segments?.some((segment) => segment.team_member_id === teamMemberId),
+    );
     try {
       const [availability, busy] = await Promise.all([
         getSquareAvailableStarts(teamMemberId, startAt.getTime(), endAt.getTime(), ADMIN_LOCATION_ID),
@@ -100,7 +103,11 @@ async function fetchDailyStaffShifts(date: string, startAt: Date, endAt: Date): 
         const endMinute = Math.min(24 * 60, startMinute + durationMinutes);
         return endMinute > startMinute ? [{ startMinute, endMinute }] : [];
       });
-      const shiftWindows = availableWindows.length ? mergeShiftWindows(availableWindows) : fallback[name] ?? [];
+      const shiftWindows = availableWindows.length
+        ? mergeShiftWindows(availableWindows)
+        : hasCustomerBooking
+          ? fallback[name] ?? []
+          : [];
       const busyWindows = busy.map((window) => ({
         startMinute: window.startMs <= startAt.getTime() ? 0 : torontoMinute(window.startMs),
         endMinute: window.endMs >= endAt.getTime() ? 24 * 60 : torontoMinute(window.endMs),
@@ -209,11 +216,11 @@ export async function GET(request: Request) {
   try {
     const startAt = torontoMidnightUtc(date);
     const endAt = torontoMidnightUtc(nextDate(date));
-    const [squareBookings, roster, shifts] = await Promise.all([
+    const [squareBookings, roster] = await Promise.all([
       fetchBookings(startAt, endAt),
       getStaffRoster(ADMIN_LOCATION_ID),
-      fetchDailyStaffShifts(date, startAt, endAt),
     ]);
+    const shifts = await fetchDailyStaffShifts(date, startAt, endAt, squareBookings);
     const staffNameById = new Map(roster.map((member) => [member.teamMemberId, member.name]));
     const customerIds = Array.from(new Set(squareBookings.map((booking) => booking.customer_id).filter((id): id is string => Boolean(id))));
     const customers: [string, SquareCustomer | null][] = [];
