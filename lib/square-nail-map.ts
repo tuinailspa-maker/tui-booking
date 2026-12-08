@@ -3,15 +3,15 @@ import { SQUARE_SERVICE_MAP } from "@/data/squareServiceMap";
 import { SQUARE_TEAM_MEMBER_IDS } from "@/data/squareConfig";
 
 export const SQUARE_NAIL_LOCATION_ID = "R73A64VPAR34X";
+export const SQUARE_NAIL_LOCATION_ADDRESS = "1570 Rue Saint-Timothée, Montreal, Quebec, Canada";
 export const SQUARE_NAIL_TIME_ZONE = "America/Toronto";
 
-// The current Square roster calls this technician "Melika"; Retell's salon rules use "Melina".
 export const SQUARE_TEAM_IDS = {
   Jenny: SQUARE_TEAM_MEMBER_IDS.Jenny,
   "Option 1": SQUARE_TEAM_MEMBER_IDS["Option 1"],
   "Option 2": SQUARE_TEAM_MEMBER_IDS["Option 2"],
   Nana: SQUARE_TEAM_MEMBER_IDS.Nana,
-  Melina: SQUARE_TEAM_MEMBER_IDS.Melika,
+  Melika: SQUARE_TEAM_MEMBER_IDS.Melika,
 } as const;
 
 export type NailServiceCategory = "repair" | "hands" | "feet" | "wax";

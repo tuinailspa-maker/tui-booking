@@ -1,4 +1,4 @@
-import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { buildE164 } from "@/data/phone";
 import { getServiceVariationLinks } from "@/data/squareVariations";
 import {
@@ -27,11 +27,7 @@ export function jsonError(message: string, status: number) {
 }
 
 function matchesRetellSecret(request: Request, secret: string): boolean {
-  const supplied = (
-    request.headers.get("authorization")?.replace(/^Bearer\\s+/i, "")
-    ?? request.headers.get("x-retell-webhook-secret")
-    ?? ""
-  ).trim();
+  const supplied = (request.headers.get("x-retell-webhook-secret") ?? "").trim();
   const expectedBytes = Buffer.from(secret);
   const suppliedBytes = Buffer.from(supplied);
   return expectedBytes.length === suppliedBytes.length && timingSafeEqual(expectedBytes, suppliedBytes);
@@ -54,6 +50,68 @@ export function retellAuthError(request: Request): Response | null {
   return null;
 }
 
+type RetellCallerVerificationClaims = {
+  version: 1;
+  callId: string;
+  callerPhone: string;
+  language: "vi" | "en" | "fr";
+  expiresAt: number;
+};
+
+const MAX_CALLER_VERIFICATION_TTL_MS = 20 * 60 * 1000;
+
+export function createRetellCallerVerificationToken(claims: Omit<RetellCallerVerificationClaims, "version">) {
+  const secret = process.env.RETELL_WEBHOOK_SECRET?.trim();
+  if (!secret) throw new RetellApiError("Retell webhook authentication is not configured on the server.", 503);
+  const now = Date.now();
+  if (!Number.isSafeInteger(claims.expiresAt) || claims.expiresAt <= now || claims.expiresAt > now + MAX_CALLER_VERIFICATION_TTL_MS) {
+    throw new RetellApiError("Caller verification token expiry is invalid.", 400);
+  }
+  const payload = Buffer.from(JSON.stringify({ version: 1, ...claims })).toString("base64url");
+  const signature = createHmac("sha256", secret).update(payload).digest("base64url");
+  return `${payload}.${signature}`;
+}
+
+export function assertRetellCallerVerificationToken(
+  token: string,
+  expected: Pick<RetellCallerVerificationClaims, "callId" | "callerPhone">,
+) {
+  const secret = process.env.RETELL_WEBHOOK_SECRET?.trim();
+  if (!secret) throw new RetellApiError("Retell webhook authentication is not configured on the server.", 503);
+
+  const [payload, suppliedSignature, extra] = token.split(".");
+  if (!payload || !suppliedSignature || extra !== undefined) {
+    throw new RetellApiError("Caller verification link is invalid or expired.", 401);
+  }
+
+  const expectedSignature = createHmac("sha256", secret).update(payload).digest();
+  const actualSignature = Buffer.from(suppliedSignature, "base64url");
+  if (actualSignature.length !== expectedSignature.length || !timingSafeEqual(actualSignature, expectedSignature)) {
+    throw new RetellApiError("Caller verification link is invalid or expired.", 401);
+  }
+
+  let claims: Partial<RetellCallerVerificationClaims>;
+  try {
+    claims = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as Partial<RetellCallerVerificationClaims>;
+  } catch {
+    throw new RetellApiError("Caller verification link is invalid or expired.", 401);
+  }
+
+  const now = Date.now();
+  if (
+    claims.version !== 1
+    || typeof claims.callId !== "string"
+    || typeof claims.callerPhone !== "string"
+    || (claims.language !== "vi" && claims.language !== "en" && claims.language !== "fr")
+    || !Number.isSafeInteger(claims.expiresAt)
+    || claims.expiresAt! <= now
+    || claims.expiresAt! > now + MAX_CALLER_VERIFICATION_TTL_MS
+    || claims.callId !== expected.callId
+    || claims.callerPhone !== expected.callerPhone
+  ) {
+    throw new RetellApiError("Caller verification link is invalid or expired.", 401);
+  }
+}
 
 export function authorizeRetell(request: Request): boolean {
   const secret = process.env.RETELL_WEBHOOK_SECRET?.trim();
@@ -219,7 +277,7 @@ export function getEligibleTeamMembers(category: NailServiceCategory, service: N
   if (category === "repair") return all.filter((member) => member.name !== "Jenny");
   if (category !== "wax") return all;
   return all.filter((member) => {
-    if (member.name === "Melina" || member.name === "Jenny") return false;
+    if (member.name === "Melika") return false;
     if (member.name === "Nana") return service.waxArea === "body" || service.waxArea === "facial";
     return true;
   });
