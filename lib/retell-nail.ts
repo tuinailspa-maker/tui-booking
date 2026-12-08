@@ -165,7 +165,7 @@ type SquareCustomer = { id: string; phone_number?: string; given_name?: string; 
 
 export async function findSquareCustomerByPhone(phone: string): Promise<SquareCustomer | null> {
   const normalizedPhone = normalizeNorthAmericanPhone(phone);
-  const searchVariants = [normalizedPhone, normalizedPhone.slice(2)];
+  const searchVariants = [normalizedPhone];
   const seen = new Set<string>();
 
   for (const searchPhone of searchVariants) {
@@ -219,7 +219,7 @@ export function getEligibleTeamMembers(category: NailServiceCategory, service: N
   if (category === "repair") return all.filter((member) => member.name !== "Jenny");
   if (category !== "wax") return all;
   return all.filter((member) => {
-    if (member.name === "Melina") return false;
+    if (member.name === "Melina" || member.name === "Jenny") return false;
     if (member.name === "Nana") return service.waxArea === "body" || service.waxArea === "facial";
     return true;
   });

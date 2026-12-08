@@ -2,7 +2,7 @@ import { allServices } from "@/data/serviceTree";
 import { SQUARE_SERVICE_MAP } from "@/data/squareServiceMap";
 import { SQUARE_TEAM_MEMBER_IDS } from "@/data/squareConfig";
 
-export const SQUARE_NAIL_LOCATION_ID = "08CH2KHW3C3R8";
+export const SQUARE_NAIL_LOCATION_ID = "R73A64VPAR34X";
 export const SQUARE_NAIL_TIME_ZONE = "America/Toronto";
 
 // The current Square roster calls this technician "Melika"; Retell's salon rules use "Melina".
