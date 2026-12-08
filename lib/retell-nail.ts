@@ -27,13 +27,33 @@ export function jsonError(message: string, status: number) {
 }
 
 function matchesRetellSecret(request: Request, secret: string): boolean {
-  const supplied = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "")
+  const supplied = (
+    request.headers.get("authorization")?.replace(/^Bearer\\s+/i, "")
     ?? request.headers.get("x-retell-webhook-secret")
-    ?? "";
+    ?? ""
+  ).trim();
   const expectedBytes = Buffer.from(secret);
   const suppliedBytes = Buffer.from(supplied);
   return expectedBytes.length === suppliedBytes.length && timingSafeEqual(expectedBytes, suppliedBytes);
 }
+
+export function retellAuthError(request: Request): Response | null {
+  const secret = process.env.RETELL_WEBHOOK_SECRET?.trim();
+  if (!secret) {
+    return Response.json(
+      { ok: false, error: "Retell webhook authentication is not configured on the server.", code: "RETELL_WEBHOOK_SECRET_MISSING" },
+      { status: 503 },
+    );
+  }
+  if (!matchesRetellSecret(request, secret)) {
+    return Response.json(
+      { ok: false, error: "Missing or invalid Retell authentication header.", code: "UNAUTHORIZED_WEBHOOK" },
+      { status: 401 },
+    );
+  }
+  return null;
+}
+
 
 export function authorizeRetell(request: Request): boolean {
   const secret = process.env.RETELL_WEBHOOK_SECRET?.trim();

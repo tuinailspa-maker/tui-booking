@@ -1,6 +1,6 @@
 import { sendSms, TwilioApiError, TwilioConfigurationError } from "@/data/lateCheckin";
 import { prepareRetellCallContact } from "@/data/retellCallContacts";
-import { authorizeRetellConfigured, errorResponse, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readLanguage, readText, RetellApiError } from "@/lib/retell-nail";
+import { retellAuthError, errorResponse, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readLanguage, readText, RetellApiError } from "@/lib/retell-nail";
 
 const smsCopy = {
   en: (url: string) => `Confirm your caller details: ${url}`,
@@ -9,9 +9,8 @@ const smsCopy = {
 };
 
 export async function POST(request: Request) {
-  if (!authorizeRetellConfigured(request)) {
-    return Response.json({ ok: false, error: "Unauthorized webhook request." }, { status: 401 });
-  }
+  const authError = retellAuthError(request);
+  if (authError) return authError;
 
   try {
     const body = await parseRetellJson(request);
