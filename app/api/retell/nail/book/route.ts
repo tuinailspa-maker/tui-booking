@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { errorResponse, authorizeRetell, findService, getEligibleTeamMembers, getLiveService, isRepairTimeAllowed, matchTeamById, normalizeNorthAmericanPhone, parseJson, parseStartAt, readCategory, readLanguage, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
+import { findVerifiedRetellCallContact } from "@/data/retellCallContacts";
+import { errorResponse, authorizeRetell, findService, getEligibleTeamMembers, getLiveService, isRepairTimeAllowed, matchTeamById, normalizeNorthAmericanPhone, parseJson, parseStartAt, readCallId, readCategory, readLanguage, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
 
 type SquareCustomer = { id: string };
 type SquareAvailability = { start_at?: string; appointment_segments?: { team_member_id?: string; duration_minutes?: number }[] };
@@ -24,8 +25,10 @@ export async function POST(request: Request) {
   if (!authorizeRetell(request)) return Response.json({ ok: false, error: "Unauthorized webhook request." }, { status: 401 });
   try {
     const body = await parseJson(request);
-    const customerName = readText(body.customer_name, "customer_name", 120)!;
-    const customerPhone = normalizeNorthAmericanPhone(readText(body.customer_phone, "customer_phone", 50)!);
+    const callId = readCallId(body.call_id, false);
+    const verifiedContact = callId ? await findVerifiedRetellCallContact(callId) : null;
+    const customerName = verifiedContact?.customerName ?? readText(body.customer_name, "customer_name", 120)!;
+    const customerPhone = verifiedContact?.customerPhone ?? normalizeNorthAmericanPhone(readText(body.customer_phone, "customer_phone", 50)!);
     const language = readLanguage(body.language);
     const category = readCategory(body.service_category);
     const serviceName = readText(body.service_name, "service_name", 160)!;

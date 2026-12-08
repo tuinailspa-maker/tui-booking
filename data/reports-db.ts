@@ -65,4 +65,11 @@ export const adminTeamAccess = pgTable("admin_team_access", {
   unique("admin_team_access_user_name_key").on(table.userId, table.name),
 ]);
 
-export const reportsDb = drizzle(pool, { schema: { serviceRevenueReports, appointmentBillMerges, adminTeamAccess } });
+export const retellCallContacts = pgTable("retell_call_contacts", {
+  callId: text("call_id").primaryKey(),
+  customerName: text("customer_name").notNull(),
+  customerPhone: text("customer_phone").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const reportsDb = drizzle(pool, { schema: { serviceRevenueReports, appointmentBillMerges, adminTeamAccess, retellCallContacts } });
