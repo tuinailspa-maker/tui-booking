@@ -5,7 +5,11 @@ import { clearPrintReturnHash, isPrintReturn } from "@/lib/print-return";
 import Link from "next/link";
 import useSWR, { useSWRConfig } from "swr";
 import { useSquareSync } from "@/hooks/use-square-sync";
-import { AppointmentCalendar } from "./appointment-calendar";
+import {
+  AppointmentCalendar,
+  type StaffShiftWindow,
+  type StaffShiftsMap,
+} from "./appointment-calendar";
 import { AppointmentDrawer, type AppointmentStatus } from "./appointment-drawer";
 import { EndOfDayReport, REPORTS_CACHE_PREFIX } from "./end-of-day-report";
 import { TeamAccessSettings } from "./team-access-settings";
@@ -19,112 +23,6 @@ import { SquareCatalogSync } from "./square-catalog-sync";
 import { ScheduleHeader } from "./schedule-header";
 import { MyDailyReport } from "./my-daily-report";
 import type { SquarePaymentSummary } from "@/data/squarePayment";
-
-export type AdminStaffColumnName = "Jenny" | "Melika" | "Nana" | "Option 1" | "Option 2";
-
-export interface StaffPastelPalette {
-  header: string;
-  workBg: string;
-  apptBg: string;
-  apptBorder: string;
-  apptText: string;
-}
-
-export interface AdminScheduleTheme {
-  id: number;
-  name: string;
-  offBg: string;
-  offText: string;
-  workingText: string;
-  borderColor: string;
-  staff: Record<AdminStaffColumnName, StaffPastelPalette>;
-}
-
-// Tông màu pastel nhẹ nhàng làm mặc định (id: 1) + 4 mẫu bổ sung
-export const ADMIN_SCHEDULE_THEMES: Record<number, AdminScheduleTheme> = {
-  1: {
-    id: 1,
-    name: "Pastel Nhẹ Nhàng",
-    offBg: "#2A2624",
-    offText: "#8E847B",
-    workingText: "#231F20",
-    borderColor: "#EAE2D7",
-    staff: {
-      Jenny: { header: "#BE185D", workBg: "#FFF7FA", apptBg: "#FBCFE8", apptBorder: "#DB2777", apptText: "#831843" },
-      Melika: { header: "#B45309", workBg: "#FFFDF5", apptBg: "#FDE68A", apptBorder: "#D97706", apptText: "#78350F" },
-      Nana: { header: "#047857", workBg: "#F3FCF8", apptBg: "#A7F3D0", apptBorder: "#059669", apptText: "#064E3B" },
-      "Option 1": { header: "#6D28D9", workBg: "#F8F6FF", apptBg: "#DDD6FE", apptBorder: "#7C3AED", apptText: "#4C1D95" },
-      "Option 2": { header: "#0369A1", workBg: "#F4FAFF", apptBg: "#BAE6FD", apptBorder: "#0284C7", apptText: "#0C4A6E" },
-    },
-  },
-  2: {
-    id: 2,
-    name: "Pastel Kem Ấm",
-    offBg: "#262320",
-    offText: "#8C8278",
-    workingText: "#1C1917",
-    borderColor: "#E7E0D6",
-    staff: {
-      Jenny: { header: "#B45309", workBg: "#FFFDF7", apptBg: "#FDE68A", apptBorder: "#D97706", apptText: "#78350F" },
-      Melika: { header: "#BE185D", workBg: "#FFF5F8", apptBg: "#FBCFE8", apptBorder: "#DB2777", apptText: "#831843" },
-      Nana: { header: "#0F766E", workBg: "#F2FBF9", apptBg: "#99F6E4", apptBorder: "#0D9488", apptText: "#134E4A" },
-      "Option 1": { header: "#6D28D9", workBg: "#F8F5FF", apptBg: "#DDD6FE", apptBorder: "#7C3AED", apptText: "#4C1D95" },
-      "Option 2": { header: "#1D4ED8", workBg: "#F4F8FF", apptBg: "#BFDBFE", apptBorder: "#2563EB", apptText: "#1E3A8A" },
-    },
-  },
-  3: {
-    id: 3,
-    name: "Pastel Lịch Hiện Đại",
-    offBg: "#27272A",
-    offText: "#71717A",
-    workingText: "#18181B",
-    borderColor: "#E4E4E7",
-    staff: {
-      Jenny: { header: "#EA580C", workBg: "#FFF7ED", apptBg: "#FFEDD5", apptBorder: "#EA580C", apptText: "#7C2D12" },
-      Melika: { header: "#DB2777", workBg: "#FDF2F8", apptBg: "#FCE7F3", apptBorder: "#DB2777", apptText: "#831843" },
-      Nana: { header: "#16A34A", workBg: "#F0FDF4", apptBg: "#DCFCE7", apptBorder: "#16A34A", apptText: "#14532D" },
-      "Option 1": { header: "#9333EA", workBg: "#FAF5FF", apptBg: "#F3E8FF", apptBorder: "#9333EA", apptText: "#581C87" },
-      "Option 2": { header: "#0891B2", workBg: "#ECFEFF", apptBg: "#CFFAFE", apptBorder: "#0891B2", apptText: "#164E63" },
-    },
-  },
-  4: {
-    id: 4,
-    name: "Tương Phản Rõ",
-    offBg: "#1E293B",
-    offText: "#64748B",
-    workingText: "#0F172A",
-    borderColor: "#CBD5E1",
-    staff: {
-      Jenny: { header: "#D97706", workBg: "#FFFBEB", apptBg: "#F59E0B", apptBorder: "#B45309", apptText: "#FFFFFF" },
-      Melika: { header: "#E11D48", workBg: "#FFF1F2", apptBg: "#F43F5E", apptBorder: "#BE123C", apptText: "#FFFFFF" },
-      Nana: { header: "#059669", workBg: "#ECFDF5", apptBg: "#10B981", apptBorder: "#047857", apptText: "#FFFFFF" },
-      "Option 1": { header: "#7C3AED", workBg: "#F5F3FF", apptBg: "#8B5CF6", apptBorder: "#6D28D9", apptText: "#FFFFFF" },
-      "Option 2": { header: "#0284C7", workBg: "#F0F9FF", apptBg: "#0EA5E9", apptBorder: "#0369A1", apptText: "#FFFFFF" },
-    },
-  },
-  5: {
-    id: 5,
-    name: "Nền Tối Nổi Bật",
-    offBg: "#18181B",
-    offText: "#52525B",
-    workingText: "#0F172A",
-    borderColor: "#E2E8F0",
-    staff: {
-      Jenny: { header: "#CA8A04", workBg: "#FEFCE8", apptBg: "#FACC15", apptBorder: "#A16207", apptText: "#18181B" },
-      Melika: { header: "#C026D3", workBg: "#FDF4FF", apptBg: "#E879F9", apptBorder: "#A21CAF", apptText: "#18181B" },
-      Nana: { header: "#0D9488", workBg: "#F0FDFA", apptBg: "#2DD4BF", apptBorder: "#0F766E", apptText: "#042F2E" },
-      "Option 1": { header: "#4F46E5", workBg: "#EEF2FF", apptBg: "#818CF8", apptBorder: "#3730A3", apptText: "#FFFFFF" },
-      "Option 2": { header: "#E11D48", workBg: "#FFF1F2", apptBg: "#FB7185", apptBorder: "#BE123C", apptText: "#18181B" },
-    },
-  },
-};
-
-export function getStaffPaletteForTheme(theme: AdminScheduleTheme, techName: string): StaffPastelPalette {
-  if (techName in theme.staff) {
-    return theme.staff[techName as AdminStaffColumnName];
-  }
-  return theme.staff["Option 1"];
-}
 
 type AdminBooking = {
   id: string;
@@ -149,7 +47,14 @@ type AdminBooking = {
 
 type MergePayload = { merges: { primaryBookingId: string; secondaryBookingId: string }[] };
 type StaffColumn = { name: string; teamMemberId: string; kind: "real" | "virtual" };
-type BookingPayload = { bookings: AdminBooking[]; date: string; locationId: string; staff?: StaffColumn[] };
+type BookingPayload = {
+  bookings: AdminBooking[];
+  date: string;
+  locationId: string;
+  staff?: StaffColumn[];
+  shifts?: StaffShiftsMap;
+};
+
 const FALLBACK_STAFF: StaffColumn[] = [
   { name: "Jenny", teamMemberId: "TMeOgAbe7NNuvMjT", kind: "real" },
   { name: "Melika", teamMemberId: "TM1-LEgXD0We2PeB", kind: "real" },
@@ -157,6 +62,7 @@ const FALLBACK_STAFF: StaffColumn[] = [
   { name: "Option 1", teamMemberId: "TMDUlMsVM52uJQkZ", kind: "virtual" },
   { name: "Option 2", teamMemberId: "TM2Kn6S4wougfdpF", kind: "virtual" },
 ];
+
 type ServiceDraft = { serviceIds: string[][]; addOns: Record<string, ServiceAddOnKey>[]; customerName: string; customerPhone: string };
 type FetchError = Error & { status?: number };
 
@@ -165,8 +71,69 @@ const CHECKED_OUT_STORAGE_KEY = "tui-admin-checked-out";
 const SESSION_EVENT = "tui-admin-session-change";
 const CHECKOUT_EVENT = "tui-admin-checkout-change";
 
+function getTorontoDayOfWeek(dateStr: string): number {
+  // 0 = Chủ nhật, 1 = Thứ 2, 2 = Thứ 3, 3 = Thứ 4, 4 = Thứ 5, 5 = Thứ 6, 6 = Thứ 7
+  const [y, m, d] = dateStr.split("-").map(Number);
+  return new Date(Date.UTC(y, (m || 1) - 1, d || 1, 12, 0, 0)).getUTCDay();
+}
+
+export function buildWeeklyShiftsForDate(dateStr: string): StaffShiftsMap {
+  const dow = getTorontoDayOfWeek(dateStr);
+
+  const jennyByDay: Record<number, StaffShiftWindow[]> = {
+    1: [{ startMinute: 8 * 60, endMinute: 19 * 60 }],  // Thứ 2: 8am - 7pm
+    2: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],  // Thứ 3: 8am - 12pm
+    3: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],  // Thứ 4: 8am - 12pm
+    4: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],  // Thứ 5: 8am - 12pm
+    5: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],  // Thứ 6: 8am - 12pm
+    6: [{ startMinute: 8 * 60, endMinute: 10 * 60 }],  // Thứ 7: 8am - 10am
+    0: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],  // Chủ nhật: 8am - 12pm
+  };
+
+  const melikaByDay: Record<number, StaffShiftWindow[]> = {
+    2: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 3: 12pm - 6pm
+    4: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 5: 12pm - 6pm
+    5: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 6: 12pm - 6pm
+  };
+
+  const nanaByDay: Record<number, StaffShiftWindow[]> = {
+    3: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 4: 12pm - 6pm
+    4: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 5: 12pm - 6pm
+    5: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 6: 12pm - 6pm
+  };
+
+  const option1ByDay: Record<number, StaffShiftWindow[]> = {
+    0: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Chủ nhật: 10am - 6pm
+    1: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Thứ 2: 10am - 6pm
+    2: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Thứ 3: 10am - 6pm
+    3: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Thứ 4: 10am - 6pm
+    4: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Thứ 5: 10am - 6pm
+    5: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Thứ 6: 10am - 6pm
+    6: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Thứ 7: 10am - 6pm
+  };
+
+  const option2ByDay: Record<number, StaffShiftWindow[]> = {
+    2: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 3: 12pm - 6pm
+    3: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 4: 12pm - 6pm
+    4: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 5: 12pm - 6pm
+    5: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 6: 12pm - 6pm
+    6: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Thứ 7: 10am - 6pm
+    0: [{ startMinute: 9 * 60, endMinute: 11 * 60 }],  // Chủ nhật: 9am - 11am
+  };
+
+  return {
+    Jenny: jennyByDay[dow] ?? [],
+    Melika: melikaByDay[dow] ?? [],
+    Nana: nanaByDay[dow] ?? [],
+    "Option 1": option1ByDay[dow] ?? [],
+    "Option 2": option2ByDay[dow] ?? [],
+  };
+}
+
 function readSessionHint() {
   if (typeof window === "undefined") return false;
+  // Star PassPRNT returns to /admin#tui-printed, sometimes in a fresh tab without sessionStorage.
+  // The server cookie stays authoritative: /api/admin/session re-locks on 401.
   if (isPrintReturn()) {
     window.sessionStorage.setItem(SESSION_STORAGE_KEY, "1");
     clearPrintReturnHash();
@@ -287,8 +254,6 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
   const [squareMergeStatus, setSquareMergeStatus] = useState<{ bookingId: string; orderId: string; locationId: string } | null>(null);
   const [editor, setEditor] = useState<{ booking: AdminBooking | null; walkIn: boolean } | null>(null);
   const [paymentTarget, setPaymentTarget] = useState<PaymentOverrideTarget | null>(null);
-  const [colorThemeId, setColorThemeId] = useState<number>(1);
-  const activeColorTheme = ADMIN_SCHEDULE_THEMES[colorThemeId] || ADMIN_SCHEDULE_THEMES[1];
   const session = useSWR<{ authenticated: boolean; role?: "owner" | "staff"; name?: string }, FetchError>(sessionHint ? "/api/admin/session" : null, jsonFetcher, { shouldRetryOnError: false, revalidateOnFocus: false });
   const isAuthenticated = sessionHint && session.data?.authenticated === true;
   const viewerRole = session.data?.role === "owner" ? "owner" : "staff";
@@ -300,6 +265,13 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
   useSquareSync(() => { void bookings.mutate(); void mergeData.mutate(); });
   const staffRoster = bookings.data?.staff?.length ? bookings.data.staff : FALLBACK_STAFF;
   const staffNames = staffRoster.map((member) => member.name);
+
+  // Đồng bộ ca làm việc của từng thợ theo ngày (kết hợp dữ liệu Square nếu API trả về)
+  const staffShiftsForDate = useMemo(() => {
+    const baseShifts = buildWeeklyShiftsForDate(date);
+    if (!bookings.data?.shifts) return baseShifts;
+    return { ...baseShifts, ...bookings.data.shifts };
+  }, [date, bookings.data?.shifts]);
 
   const sourceBookings = [...(bookings.data?.date === date ? bookings.data.bookings : []), ...walkIns.filter((item) => formatAppointmentDate(item.startAt).date === date)];
   const sourceById = new Map(sourceBookings.map((booking) => [booking.id, booking]));
@@ -635,30 +607,6 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
       />
 
       <div className="admin-page-content">
-        {activeTab === "schedule" && (
-          <div className="admin-color-bar" style={{ display: "flex", flexWrap: "wrap", gap: "6px", marginBottom: "10px", alignItems: "center" }}>
-            <span style={{ fontSize: "12px", fontWeight: 600, opacity: 0.8 }}>Màu cột thợ:</span>
-            {([1, 2, 3, 4, 5] as const).map((id) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setColorThemeId(id)}
-                style={{
-                  padding: "4px 10px",
-                  borderRadius: "6px",
-                  fontSize: "11px",
-                  fontWeight: colorThemeId === id ? 700 : 500,
-                  cursor: "pointer",
-                  border: colorThemeId === id ? "1.5px solid #181512" : "1px solid #D6CEC2",
-                  backgroundColor: colorThemeId === id ? "#181512" : "#FFFFFF",
-                  color: colorThemeId === id ? "#FDE68A" : "#181512",
-                }}
-              >
-                {ADMIN_SCHEDULE_THEMES[id].name}
-              </button>
-            ))}
-          </div>
-        )}
         {bookings.error && <div className="admin-alert" role="alert"><strong>Couldn&apos;t sync Square appointments.</strong><span>{bookings.error.message}</span><button type="button" onClick={() => bookings.mutate()}>Try again</button></div>}
         {daySyncResult && (daySyncResult.ok
           ? <p className="admin-sync-note" role="status">{daySyncResult.message}</p>
@@ -682,7 +630,21 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
           {activeTab === "queue" && <div className="admin-schedule-heading"><div><button type="button" className="admin-secondary-button admin-queue-back" onClick={() => setActiveTab("schedule")}><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7" /></svg>Back to schedule</button><h2>Arrival queue</h2><p>{displayBookings.length} {displayBookings.length === 1 ? "guest" : "guests"} · {dateLabel}</p></div><span className="admin-sync-note">Auto-refreshes every 60 seconds</span></div>}
           {bookings.isLoading && <div className="admin-loading" role="status"><span className="admin-spinner" />Loading Square appointments…</div>}
           {!bookings.isLoading && !bookings.error && displayBookings.length === 0 && <div className="admin-empty"><span aria-hidden="true">—</span><h3>{activeTab === "queue" ? "The arrival queue is clear" : "No appointments for this day"}</h3><p>{activeTab === "queue" ? "Checked-in guests and waiting walk-ins will appear here." : isOwner ? "Square has no active bookings for the selected date. Add a walk-in ticket when a guest arrives." : "You have no appointments assigned for this day."}</p>{isOwner && <button className="admin-primary-button" type="button" onClick={() => openWalkInEditor()}>+ New / Walk-in</button>}</div>}
-          {(displayBookings.length > 0 || (activeTab !== "queue" && scheduleView === "day")) && <AppointmentCalendar staffNames={staffNames} date={date} bookings={displayBookings} view={activeTab === "queue" ? "list" : scheduleView} checkedOut={checkedOut} onOpenSlot={isOwner ? openWalkInEditor : () => undefined} canManageColumns={isOwner} canCreateBookings={isOwner} hiddenColumns={hiddenColumns} onSelectBooking={(booking) => openAppointmentEditor(booking as AdminBooking)} />}
+          {(displayBookings.length > 0 || (activeTab !== "queue" && scheduleView === "day")) && (
+            <AppointmentCalendar
+              staffNames={staffNames}
+              staffShifts={staffShiftsForDate}
+              date={date}
+              bookings={displayBookings}
+              view={activeTab === "queue" ? "list" : scheduleView}
+              checkedOut={checkedOut}
+              onOpenSlot={isOwner ? openWalkInEditor : () => undefined}
+              canManageColumns={isOwner}
+              canCreateBookings={isOwner}
+              hiddenColumns={hiddenColumns}
+              onSelectBooking={(booking) => openAppointmentEditor(booking as AdminBooking)}
+            />
+          )}
           {activeTab === "schedule" && !isOwner && viewerName && <MyDailyReport key={viewerName} date={date} viewerName={viewerName} bookingDurations={bookingDurations} />}
           <footer className="admin-footer"><span>Live data from Square Appointments · refreshes every minute</span><span>Location R73A64VPAR34X</span></footer>
         </>}
