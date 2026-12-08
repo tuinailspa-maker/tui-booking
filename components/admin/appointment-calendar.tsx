@@ -1,5 +1,6 @@
 "use client";
 
+import type { CSSProperties } from "react";
 import { useEffect, useMemo, useRef } from "react";
 import { serviceById } from "@/data/serviceTree";
 import { getClosingTimeForDate } from "@/data/staffSchedule";
@@ -19,9 +20,16 @@ export type CalendarBooking = {
   squarePayment?: { totalCents: number } | null;
 };
 
-const OTHER_DATE_TITLE = "Different appointment date / Autre date de rendez-vous: checked in today for an appointment booked on another day.";
+const OTHER_DATE_TITLE =
+  "Different appointment date / Autre date de rendez-vous: checked in today for an appointment booked on another day.";
+
 function otherDateLabel(iso: string, withTime: boolean) {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto", month: "short", day: "numeric", ...(withTime ? { hour: "numeric", minute: "2-digit" } : {}) }).format(new Date(iso));
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Toronto",
+    month: "short",
+    day: "numeric",
+    ...(withTime ? { hour: "numeric", minute: "2-digit" } : {}),
+  }).format(new Date(iso));
 }
 
 type AppointmentCalendarProps = {
@@ -37,6 +45,84 @@ type AppointmentCalendarProps = {
   hiddenColumns?: Set<string>;
 };
 
+type PastelTechStyle = {
+  headerBg: string;
+  headerText: string;
+  headerBorder: string;
+  workBg: string;
+  apptBg: string;
+  apptBorder: string;
+  apptText: string;
+};
+
+// Bảng màu pastel nhẹ nhàng cho từng cột thợ & thẻ cuộc hẹn
+const PASTEL_STAFF_STYLES: Record<string, PastelTechStyle> = {
+  Jenny: {
+    headerBg: "#FFF0F6",
+    headerText: "#9D174D",
+    headerBorder: "#F472B6",
+    workBg: "#FFF9FB",
+    apptBg: "#FBCFE8",
+    apptBorder: "#DB2777",
+    apptText: "#831843",
+  },
+  Melika: {
+    headerBg: "#FFFBEB",
+    headerText: "#92400E",
+    headerBorder: "#FBBF24",
+    workBg: "#FFFDF6",
+    apptBg: "#FDE68A",
+    apptBorder: "#D97706",
+    apptText: "#78350F",
+  },
+  Nana: {
+    headerBg: "#ECFDF5",
+    headerText: "#065F46",
+    headerBorder: "#34D399",
+    workBg: "#F5FCF9",
+    apptBg: "#A7F3D0",
+    apptBorder: "#059669",
+    apptText: "#064E3B",
+  },
+  "Option 1": {
+    headerBg: "#F5F3FF",
+    headerText: "#5B21B6",
+    headerBorder: "#A78BFA",
+    workBg: "#FAF8FF",
+    apptBg: "#DDD6FE",
+    apptBorder: "#7C3AED",
+    apptText: "#4C1D95",
+  },
+  "Option 2": {
+    headerBg: "#F0F9FF",
+    headerText: "#075985",
+    headerBorder: "#38BDF8",
+    workBg: "#F6FBFF",
+    apptBg: "#BAE6FD",
+    apptBorder: "#0284C7",
+    apptText: "#0C4A6E",
+  },
+};
+
+const DEFAULT_PASTEL_STYLE: PastelTechStyle = {
+  headerBg: "#F8FAFC",
+  headerText: "#334155",
+  headerBorder: "#94A3B8",
+  workBg: "#FFFFFF",
+  apptBg: "#E2E8F0",
+  apptBorder: "#64748B",
+  apptText: "#0F172A",
+};
+
+const OFF_HOURS_STYLE: CSSProperties = {
+  backgroundColor: "#262320",
+  color: "#8E847B",
+};
+
+function getPastelStyle(name: string): PastelTechStyle {
+  return PASTEL_STAFF_STYLES[name] ?? DEFAULT_PASTEL_STYLE;
+}
+
 const DEFAULT_STAFF_NAMES = ["Jenny", "Melika", "Nana", "Option 1", "Option 2"];
 const HOURS_START_MINUTE = 8 * 60;
 const HOURS_END_MINUTE = 21 * 60;
@@ -44,7 +130,11 @@ const DAY_END_MINUTE = 24 * 60;
 const HALF_HOUR_HEIGHT = 48;
 const TIME_AXIS_WIDTH = 44;
 const MIN_COLUMN_WIDTH = 62;
-const COLUMN_LABELS: Record<string, string> = { Jenny: "JENNY P", Melika: "MELIKA N", Nana: "NANA N" };
+const COLUMN_LABELS: Record<string, string> = {
+  Jenny: "JENNY P",
+  Melika: "MELIKA N",
+  Nana: "NANA N",
+};
 const NO_HIDDEN_COLUMNS = new Set<string>();
 
 function columnLabel(name: string) {
@@ -57,7 +147,12 @@ function hourLabel(minutes: number) {
 }
 
 function localMinutes(iso: string) {
-  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(iso));
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Toronto",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(iso));
   const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
   return Number(values.hour) * 60 + Number(values.minute);
 }
@@ -71,23 +166,39 @@ function timeLabel(minutes: number) {
 }
 
 function isUnassigned(booking: CalendarBooking, staffNames: string[] = DEFAULT_STAFF_NAMES) {
-  return !booking.status.startsWith("WALK_IN") && !booking.technicians.some((technician) => staffNames.includes(technician));
+  return (
+    !booking.status.startsWith("WALK_IN") &&
+    !booking.technicians.some((technician) => staffNames.includes(technician))
+  );
 }
 
 function serviceSummary(booking: CalendarBooking) {
-  const names = booking.serviceIds.flat().map((id) => serviceById.get(id)?.nameEn).filter((name): name is string => Boolean(name));
+  const names = booking.serviceIds
+    .flat()
+    .map((id) => serviceById.get(id)?.nameEn)
+    .filter((name): name is string => Boolean(name));
   if (names.length === 0) return "Unmapped Square service";
   return `${names.slice(0, 2).join(" · ")}${names.length > 2 ? ` +${names.length - 2} more` : ""}`;
 }
 
 function statusInfo(booking: CalendarBooking, checkedOut: boolean) {
   if (booking.status === "MERGED") return { label: "Merged", className: "is-merged" };
-  if (booking.squarePayment) return { label: `Paid · Đã trả · $${(booking.squarePayment.totalCents / 100).toFixed(2)}`, className: "is-checked-out" };
-  if (checkedOut || booking.status === "CHECKED_OUT") return { label: "Checked Out", className: "is-checked-out" };
+  if (booking.squarePayment) {
+    return {
+      label: `Paid · Đã trả · $${(booking.squarePayment.totalCents / 100).toFixed(2)}`,
+      className: "is-checked-out",
+    };
+  }
+  if (checkedOut || booking.status === "CHECKED_OUT") {
+    return { label: "Checked Out", className: "is-checked-out" };
+  }
   if (booking.status === "CHECKED_IN") return { label: "Checked In", className: "is-checked-in" };
   if (booking.status === "IN_SERVICE") return { label: "In Service", className: "is-in-service" };
   if (isUnassigned(booking)) return { label: "Unassigned", className: "is-unassigned" };
-  return { label: booking.status.startsWith("WALK_IN") ? "Walk-in" : "Booked", className: "is-booked" };
+  return {
+    label: booking.status.startsWith("WALK_IN") ? "Walk-in" : "Booked",
+    className: "is-booked",
+  };
 }
 
 /** Greedy lane packing so overlapping bookings in one column sit side by side instead of stacking. */
@@ -117,30 +228,72 @@ function layoutLanes(items: { id: string; start: number; end: number }[]) {
   return placement;
 }
 
-export function AppointmentCalendar({ date, bookings, view, checkedOut, onOpenSlot, onSelectBooking, staffNames = DEFAULT_STAFF_NAMES, canManageColumns = false, canCreateBookings = false, hiddenColumns = NO_HIDDEN_COLUMNS }: AppointmentCalendarProps) {
+export function AppointmentCalendar({
+  date,
+  bookings,
+  view,
+  checkedOut,
+  onOpenSlot,
+  onSelectBooking,
+  staffNames = DEFAULT_STAFF_NAMES,
+  canManageColumns = false,
+  canCreateBookings = false,
+  hiddenColumns = NO_HIDDEN_COLUMNS,
+}: AppointmentCalendarProps) {
   const ALL_COLUMNS = Array.from(new Set(staffNames.filter((name) => name && name !== "Walk-in")));
-  const STAFF = canManageColumns ? ALL_COLUMNS.filter((name) => !hiddenColumns.has(name)) : ALL_COLUMNS;
+  const STAFF = canManageColumns
+    ? ALL_COLUMNS.filter((name) => !hiddenColumns.has(name))
+    : ALL_COLUMNS;
   const gridMinWidth = `calc(${TIME_AXIS_WIDTH}px + ${Math.max(1, STAFF.length)} * var(--cal-col-min, ${MIN_COLUMN_WIDTH}px))`;
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-  const nowParts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Toronto",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const nowParts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Toronto",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date());
   const nowValues = Object.fromEntries(nowParts.map((part) => [part.type, part.value]));
   const nowMinute = Number(nowValues.hour) * 60 + Number(nowValues.minute);
   const closingTime = getClosingTimeForDate(date);
   const [closingHour, closingMinute] = closingTime.split(":").map(Number);
   const closingAt = closingHour * 60 + closingMinute;
-  const columnBookings = bookings.filter((booking) => booking.technicians.some((name) => STAFF.includes(name)));
+  const columnBookings = bookings.filter((booking) =>
+    booking.technicians.some((name) => STAFF.includes(name))
+  );
   const bookingSpans = columnBookings.map((booking) => {
     const start = localMinutes(booking.startAt);
     return { start, end: start + Math.max(15, booking.durationMinutes || 30) };
   });
-  const outsideHoursCount = bookingSpans.filter(({ start, end }) => start < HOURS_START_MINUTE || end > HOURS_END_MINUTE).length;
-  const START_MINUTE = Math.max(0, Math.min(HOURS_START_MINUTE, ...bookingSpans.map(({ start }) => Math.floor(start / 60) * 60)));
-  const endMinute = Math.min(DAY_END_MINUTE, Math.max(HOURS_END_MINUTE, ...bookingSpans.map(({ end }) => Math.ceil(end / 60) * 60)));
+  const outsideHoursCount = bookingSpans.filter(
+    ({ start, end }) => start < HOURS_START_MINUTE || end > HOURS_END_MINUTE
+  ).length;
+  const START_MINUTE = Math.max(
+    0,
+    Math.min(HOURS_START_MINUTE, ...bookingSpans.map(({ start }) => Math.floor(start / 60) * 60))
+  );
+  const endMinute = Math.min(
+    DAY_END_MINUTE,
+    Math.max(HOURS_END_MINUTE, ...bookingSpans.map(({ end }) => Math.ceil(end / 60) * 60))
+  );
   const columnHeight = ((endMinute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT;
   const closedFrom = Math.max(START_MINUTE, Math.min(closingAt, HOURS_END_MINUTE));
-  const timeZoneLabel = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto", timeZoneName: "short" }).formatToParts(new Date(`${date}T12:00:00Z`)).find((part) => part.type === "timeZoneName")?.value ?? "ET";
+  const timeZoneLabel =
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Toronto",
+      timeZoneName: "short",
+    })
+      .formatToParts(new Date(`${date}T12:00:00Z`))
+      .find((part) => part.type === "timeZoneName")?.value ?? "ET";
   const showNow = date === today && nowMinute >= START_MINUTE && nowMinute <= endMinute;
-  const ticks = useMemo(() => Array.from({ length: (endMinute - START_MINUTE) / 30 + 1 }, (_, index) => START_MINUTE + index * 30), [START_MINUTE, endMinute]);
+  const ticks = useMemo(
+    () => Array.from({ length: (endMinute - START_MINUTE) / 30 + 1 }, (_, index) => START_MINUTE + index * 30),
+    [START_MINUTE, endMinute]
+  );
   const shellRef = useRef<HTMLDivElement>(null);
   const hoursOffset = ((HOURS_START_MINUTE - START_MINUTE) / 30) * HALF_HOUR_HEIGHT;
 
@@ -149,84 +302,309 @@ export function AppointmentCalendar({ date, bookings, view, checkedOut, onOpenSl
   }, [date, hoursOffset, view]);
 
   if (view === "list") {
-    return <div className="admin-appointment-list">
-      {bookings.map((booking) => {
-        const status = statusInfo(booking, checkedOut[booking.id] === true);
-        return <button type="button" className={`admin-list-booking ${status.className}`} key={booking.id} onClick={() => onSelectBooking(booking)}>
-          <strong>{timeLabel(localMinutes(booking.startAt))}</strong>
-          <span><b>{booking.customerName || "Walk-in guest"}</b>{booking.otherDateFrom && <i className="admin-flag-other-date" title={OTHER_DATE_TITLE}>Different appointment date · {otherDateLabel(booking.otherDateFrom, true)}</i>}<small>{booking.phone ? `${booking.phone} · ` : ""}{booking.technicians.filter((name) => name !== "Unassigned").join(", ") || "Unassigned"} · {serviceSummary(booking)}</small></span>
-          <em>{status.label}{booking.estimatedSubtotal !== undefined ? ` · $${booking.estimatedSubtotal.toFixed(2)}` : ""}</em>
-        </button>;
-      })}
-    </div>;
+    return (
+      <div className="admin-appointment-list">
+        {bookings.map((booking) => {
+          const status = statusInfo(booking, checkedOut[booking.id] === true);
+          const leadTech =
+            booking.technicians.find((name) => PASTEL_STAFF_STYLES[name]) ??
+            booking.technicians[0] ??
+            "Option 1";
+          const techStyle = getPastelStyle(leadTech);
+          return (
+            <button
+              type="button"
+              className={`admin-list-booking ${status.className}`}
+              key={booking.id}
+              style={{
+                backgroundColor: techStyle.apptBg,
+                borderLeft: `4px solid ${techStyle.apptBorder}`,
+                color: techStyle.apptText,
+              }}
+              onClick={() => onSelectBooking(booking)}
+            >
+              <strong>{timeLabel(localMinutes(booking.startAt))}</strong>
+              <span>
+                <b>{booking.customerName || "Walk-in guest"}</b>
+                {booking.otherDateFrom && (
+                  <i className="admin-flag-other-date" title={OTHER_DATE_TITLE}>
+                    Different appointment date · {otherDateLabel(booking.otherDateFrom, true)}
+                  </i>
+                )}
+                <small>
+                  {booking.phone ? `${booking.phone} · ` : ""}
+                  {booking.technicians.filter((name) => name !== "Unassigned").join(", ") ||
+                    "Unassigned"}{" "}
+                  · {serviceSummary(booking)}
+                </small>
+              </span>
+              <em>
+                {status.label}
+                {booking.estimatedSubtotal !== undefined
+                  ? ` · $${booking.estimatedSubtotal.toFixed(2)}`
+                  : ""}
+              </em>
+            </button>
+          );
+        })}
+      </div>
+    );
   }
 
-  return <div className="admin-calendar-wrap">
-  <p className="admin-hours-line">
-    <strong>8AM – 9PM</strong>
-    <span>Operating hours · {timeZoneLabel}</span>
-    {closingAt < HOURS_END_MINUTE && <span>Closes {timeLabel(closingAt)} this day</span>}
-    {outsideHoursCount > 0 && <span className="is-outside">{outsideHoursCount} {outsideHoursCount === 1 ? "appointment" : "appointments"} outside hours shown</span>}
-  </p>
-  {STAFF.length === 0 ? <p className="admin-calendar-empty" role="status">All columns are hidden. Open the ••• menu to show a column.</p> :
-  <div className="admin-calendar-shell" ref={shellRef} aria-label="Appointments calendar">
-    <div className="admin-cal-row admin-calendar-header" style={{ minWidth: gridMinWidth }}>
-      <div className="admin-time-header" aria-hidden="true">{timeZoneLabel}</div>
-      {STAFF.map((name) => <div className="admin-cal-lane admin-staff-header" key={name} title={name}>
-        <strong>{columnLabel(name)}</strong>
-      </div>)}
-    </div>
-    <div className="admin-cal-row admin-calendar-body" style={{ minWidth: gridMinWidth, height: `${columnHeight}px` }}>
-      <div className="admin-time-axis" aria-hidden="true">
-        {ticks.filter((minute) => minute % 60 === 0).map((minute) => <span key={minute} style={{ top: `${((minute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px` }}>{hourLabel(minute)}</span>)}
-      </div>
-      <div className="admin-cal-lanes">
-      {START_MINUTE < HOURS_START_MINUTE && <div className="admin-off-hours" aria-hidden="true" style={{ top: 0, height: `${hoursOffset}px` }} />}
-      {closedFrom < endMinute && <div className="admin-off-hours" aria-hidden="true" style={{ top: `${((closedFrom - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px`, bottom: 0 }} />}
-      <div className="admin-grid-lines" aria-hidden="true">{ticks.map((minute) => <span className={minute % 60 === 0 ? "is-hour" : ""} key={minute} style={{ top: `${((minute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px` }} />)}</div>
-      {STAFF.map((staff) => {
-        const assigned = bookings.filter((booking) => {
-          const start = localMinutes(booking.startAt);
-          if (start < START_MINUTE || start >= endMinute) return false;
-          return booking.technicians.includes(staff);
-        });
-        const lanes = layoutLanes(assigned.map((booking) => {
-          const start = localMinutes(booking.startAt);
-          return { id: booking.id, start, end: start + Math.max(15, booking.durationMinutes || 30) };
-        }));
-        return <div className="admin-cal-lane admin-staff-column" key={staff}>
-          {canCreateBookings && ticks.slice(0, -1).map((minute) => <button className="admin-calendar-slot" type="button" key={minute} aria-label={`New ${staff} appointment at ${timeLabel(minute)}`} style={{ top: `${((minute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px`, height: `${HALF_HOUR_HEIGHT}px` }} onClick={() => onOpenSlot(staff, `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`)} />)}
-          {assigned.map((booking) => {
-            const start = localMinutes(booking.startAt);
-            const duration = Math.max(15, booking.durationMinutes || 30);
-            const top = ((start - START_MINUTE) / 30) * HALF_HOUR_HEIGHT;
-            const height = Math.min(columnHeight - top, Math.max(34, (duration / 30) * HALF_HOUR_HEIGHT - 3));
-            const status = statusInfo(booking, checkedOut[booking.id] === true);
-            const { lane, lanes: laneCount } = lanes.get(booking.id) ?? { lane: 0, lanes: 1 };
-            return <button type="button" key={booking.id} className={`admin-calendar-card ${status.className}`} style={{ top: `${top}px`, height: `${height}px`, left: `calc(${(lane / laneCount) * 100}% + 4px)`, width: `calc(${100 / laneCount}% - 8px)` }} onClick={() => onSelectBooking(booking)}>
-              <strong>{timeLabel(start)} – {timeLabel(start + duration)}</strong>
-              <b>{booking.customerName || "Walk-in guest"}</b>
-              {booking.otherDateFrom && <i className="admin-flag-other-date" title={OTHER_DATE_TITLE}>Different date · {otherDateLabel(booking.otherDateFrom, false)}</i>}
-              <small>{serviceSummary(booking)}</small>
-              <small>{[booking.phone, booking.technicians.filter((name) => name !== "Unassigned").join(", ") || "Unassigned", booking.estimatedSubtotal !== undefined ? `$${booking.estimatedSubtotal.toFixed(2)}` : ""].filter(Boolean).join(" · ")}</small>
-              <span>{status.label}</span>
-            </button>;
-          })}
-        </div>;
-      })}
-      </div>
-      {showNow && (
-            <div
-              className="admin-current-time"
-              aria-label={`Current time ${timeLabel(nowMinute)}`}
-              style={{ position: "absolute", zIndex: 7, left: 0, right: 0, top: `${((nowMinute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px`, display: "flex", alignItems: "center", gap: 0, transform: "translateY(-50%)", pointerEvents: "none", color: "#d93025", fontSize: 9 }}
-            >
-              <em style={{ flex: `0 0 ${TIME_AXIS_WIDTH}px`, width: TIME_AXIS_WIDTH, boxSizing: "border-box", paddingRight: 3, background: "#fff", fontStyle: "normal", fontWeight: 600, textAlign: "right", whiteSpace: "nowrap", letterSpacing: "-0.02em" }}>{timeLabel(nowMinute).replace(" ", "")}</em>
-              <span style={{ position: "static", flex: "0 0 7px", width: 7, height: 7, marginLeft: -4, borderRadius: "50%", background: "#e5483b" }} />
-              <i aria-hidden="true" style={{ flex: 1, height: 1, background: "#e5483b" }} />
+  return (
+    <div className="admin-calendar-wrap">
+      <p className="admin-hours-line">
+        <strong>8AM – 9PM</strong>
+        <span>Operating hours · {timeZoneLabel}</span>
+        {closingAt < HOURS_END_MINUTE && <span>Closes {timeLabel(closingAt)} this day</span>}
+        {outsideHoursCount > 0 && (
+          <span className="is-outside">
+            {outsideHoursCount} {outsideHoursCount === 1 ? "appointment" : "appointments"} outside hours shown
+          </span>
+        )}
+      </p>
+      {STAFF.length === 0 ? (
+        <p className="admin-calendar-empty" role="status">
+          All columns are hidden. Open the ••• menu to show a column.
+        </p>
+      ) : (
+        <div className="admin-calendar-shell" ref={shellRef} aria-label="Appointments calendar">
+          <div className="admin-cal-row admin-calendar-header" style={{ minWidth: gridMinWidth }}>
+            <div className="admin-time-header" aria-hidden="true">
+              {timeZoneLabel}
             </div>
-          )}
+            {STAFF.map((name) => {
+              const techStyle = getPastelStyle(name);
+              return (
+                <div
+                  className="admin-cal-lane admin-staff-header"
+                  key={name}
+                  title={name}
+                  style={{
+                    backgroundColor: techStyle.headerBg,
+                    color: techStyle.headerText,
+                    borderBottom: `3px solid ${techStyle.headerBorder}`,
+                  }}
+                >
+                  <strong>{columnLabel(name)}</strong>
+                </div>
+              );
+            })}
+          </div>
+          <div
+            className="admin-cal-row admin-calendar-body"
+            style={{ minWidth: gridMinWidth, height: `${columnHeight}px` }}
+          >
+            <div className="admin-time-axis" aria-hidden="true">
+              {ticks
+                .filter((minute) => minute % 60 === 0)
+                .map((minute) => (
+                  <span
+                    key={minute}
+                    style={{ top: `${((minute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px` }}
+                  >
+                    {hourLabel(minute)}
+                  </span>
+                ))}
+            </div>
+            <div className="admin-cal-lanes">
+              {START_MINUTE < HOURS_START_MINUTE && (
+                <div
+                  className="admin-off-hours"
+                  aria-hidden="true"
+                  style={{
+                    top: 0,
+                    height: `${hoursOffset}px`,
+                    ...OFF_HOURS_STYLE,
+                  }}
+                />
+              )}
+              {closedFrom < endMinute && (
+                <div
+                  className="admin-off-hours"
+                  aria-hidden="true"
+                  style={{
+                    top: `${((closedFrom - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px`,
+                    bottom: 0,
+                    ...OFF_HOURS_STYLE,
+                  }}
+                />
+              )}
+              <div className="admin-grid-lines" aria-hidden="true">
+                {ticks.map((minute) => (
+                  <span
+                    className={minute % 60 === 0 ? "is-hour" : ""}
+                    key={minute}
+                    style={{ top: `${((minute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px` }}
+                  />
+                ))}
+              </div>
+              {STAFF.map((staff) => {
+                const techStyle = getPastelStyle(staff);
+                const assigned = bookings.filter((booking) => {
+                  const start = localMinutes(booking.startAt);
+                  if (start < START_MINUTE || start >= endMinute) return false;
+                  return booking.technicians.includes(staff);
+                });
+                const lanes = layoutLanes(
+                  assigned.map((booking) => {
+                    const start = localMinutes(booking.startAt);
+                    return {
+                      id: booking.id,
+                      start,
+                      end: start + Math.max(15, booking.durationMinutes || 30),
+                    };
+                  })
+                );
+                return (
+                  <div
+                    className="admin-cal-lane admin-staff-column"
+                    key={staff}
+                    style={{ backgroundColor: techStyle.workBg }}
+                  >
+                    {canCreateBookings &&
+                      ticks.slice(0, -1).map((minute) => {
+                        const isWorkingSlot =
+                          minute >= HOURS_START_MINUTE && minute < closedFrom;
+                        return (
+                          <button
+                            className="admin-calendar-slot"
+                            type="button"
+                            key={minute}
+                            aria-label={`New ${staff} appointment at ${timeLabel(minute)}`}
+                            style={{
+                              top: `${((minute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px`,
+                              height: `${HALF_HOUR_HEIGHT}px`,
+                              backgroundColor: isWorkingSlot
+                                ? techStyle.workBg
+                                : OFF_HOURS_STYLE.backgroundColor,
+                            }}
+                            onClick={() =>
+                              onOpenSlot(
+                                staff,
+                                `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(
+                                  minute % 60
+                                ).padStart(2, "0")}`
+                              )
+                            }
+                          />
+                        );
+                      })}
+                    {assigned.map((booking) => {
+                      const start = localMinutes(booking.startAt);
+                      const duration = Math.max(15, booking.durationMinutes || 30);
+                      const top = ((start - START_MINUTE) / 30) * HALF_HOUR_HEIGHT;
+                      const height = Math.min(
+                        columnHeight - top,
+                        Math.max(34, (duration / 30) * HALF_HOUR_HEIGHT - 3)
+                      );
+                      const status = statusInfo(booking, checkedOut[booking.id] === true);
+                      const { lane, lanes: laneCount } = lanes.get(booking.id) ?? {
+                        lane: 0,
+                        lanes: 1,
+                      };
+                      return (
+                        <button
+                          type="button"
+                          key={booking.id}
+                          className={`admin-calendar-card ${status.className}`}
+                          style={{
+                            top: `${top}px`,
+                            height: `${height}px`,
+                            left: `calc(${(lane / laneCount) * 100}% + 4px)`,
+                            width: `calc(${100 / laneCount}% - 8px)`,
+                            backgroundColor: techStyle.apptBg,
+                            borderLeft: `4px solid ${techStyle.apptBorder}`,
+                            color: techStyle.apptText,
+                          }}
+                          onClick={() => onSelectBooking(booking)}
+                        >
+                          <strong>
+                            {timeLabel(start)} – {timeLabel(start + duration)}
+                          </strong>
+                          <b>{booking.customerName || "Walk-in guest"}</b>
+                          {booking.otherDateFrom && (
+                            <i className="admin-flag-other-date" title={OTHER_DATE_TITLE}>
+                              Different date · {otherDateLabel(booking.otherDateFrom, false)}
+                            </i>
+                          )}
+                          <small>{serviceSummary(booking)}</small>
+                          <small>
+                            {[
+                              booking.phone,
+                              booking.technicians
+                                .filter((name) => name !== "Unassigned")
+                                .join(", ") || "Unassigned",
+                              booking.estimatedSubtotal !== undefined
+                                ? `$${booking.estimatedSubtotal.toFixed(2)}`
+                                : "",
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </small>
+                          <span>{status.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+            {showNow && (
+              <div
+                className="admin-current-time"
+                aria-label={`Current time ${timeLabel(nowMinute)}`}
+                style={{
+                  position: "absolute",
+                  zIndex: 7,
+                  left: 0,
+                  right: 0,
+                  top: `${((nowMinute - START_MINUTE) / 30) * HALF_HOUR_HEIGHT}px`,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 0,
+                  transform: "translateY(-50%)",
+                  pointerEvents: "none",
+                  color: "#d93025",
+                  fontSize: 9,
+                }}
+              >
+                <em
+                  style={{
+                    flex: `0 0 ${TIME_AXIS_WIDTH}px`,
+                    width: TIME_AXIS_WIDTH,
+                    boxSizing: "border-box",
+                    paddingRight: 3,
+                    background: "#fff",
+                    fontStyle: "normal",
+                    fontWeight: 600,
+                    textAlign: "right",
+                    whiteSpace: "nowrap",
+                    letterSpacing: "-0.02em",
+                  }}
+                >
+                  {timeLabel(nowMinute).replace(" ", "")}
+                </em>
+                <span
+                  style={{
+                    position: "static",
+                    flex: "0 0 7px",
+                    width: 7,
+                    height: 7,
+                    marginLeft: -4,
+                    borderRadius: "50%",
+                    background: "#e5483b",
+                  }}
+                />
+                <i
+                  aria-hidden="true"
+                  style={{ flex: 1, height: 1, background: "#e5483b" }}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
-  </div>}
-  </div>;
+  );
 }
