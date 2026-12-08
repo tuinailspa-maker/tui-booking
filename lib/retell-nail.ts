@@ -165,7 +165,7 @@ type SquareCustomer = { id: string; phone_number?: string; given_name?: string; 
 
 export async function findSquareCustomerByPhone(phone: string): Promise<SquareCustomer | null> {
   const normalizedPhone = normalizeNorthAmericanPhone(phone);
-  const searchVariants = [normalizedPhone, normalizedPhone.slice(2)];
+  const searchVariants = [normalizedPhone];
   const seen = new Set<string>();
 
   for (const searchPhone of searchVariants) {
