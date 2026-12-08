@@ -1,4 +1,5 @@
-import { errorResponse, authorizeRetell, normalizeNorthAmericanPhone, parseJson, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
+import { findVerifiedRetellCallContact } from "@/data/retellCallContacts";
+import { errorResponse, authorizeRetell, normalizeNorthAmericanPhone, parseJson, readCallId, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
 
 const SIX_MONTHS_MS = 183 * 24 * 60 * 60 * 1000;
 const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
@@ -75,10 +76,12 @@ export async function POST(request: Request) {
   if (!authorizeRetell(request)) return Response.json({ ok: false, error: "Unauthorized webhook request." }, { status: 401 });
   try {
     const body = await parseJson(request);
-    const name = readText(body.customer_name, "customer_name", 120, false);
-    const rawPhone = readText(body.customer_phone, "customer_phone", 50, false);
+    const callId = readCallId(body.call_id, false);
+    const verifiedContact = callId ? await findVerifiedRetellCallContact(callId) : null;
+    const name = verifiedContact?.customerName ?? readText(body.customer_name, "customer_name", 120, false);
+    const rawPhone = verifiedContact?.customerPhone ?? readText(body.customer_phone, "customer_phone", 50, false);
     if (!name && !rawPhone) throw new RetellApiError("Provide customer_phone or customer_name.", 400);
-    const phone = rawPhone ? normalizeNorthAmericanPhone(rawPhone) : null;
+    const phone = verifiedContact?.customerPhone ?? (rawPhone ? normalizeNorthAmericanPhone(rawPhone) : null);
     const locationId = requireSquareLocation();
     const customer = await searchCustomer(phone, name);
     if (!customer) return Response.json({ ok: true, customer: null, completed: [], upcoming: [], message: "No matching Square customer was found." });

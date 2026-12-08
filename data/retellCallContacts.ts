@@ -1,0 +1,53 @@
+import { and, eq } from "drizzle-orm";
+import { reportsDb, retellCallContacts } from "@/data/reports-db";
+import { RetellApiError } from "@/lib/retell-nail";
+
+export async function prepareRetellCallContact(callId: string, customerPhone: string) {
+  const inserted = await reportsDb
+    .insert(retellCallContacts)
+    .values({ callId, customerName: "", customerPhone })
+    .onConflictDoNothing({ target: retellCallContacts.callId })
+    .returning({ callId: retellCallContacts.callId });
+
+  if (inserted.length) return true;
+
+  const [existing] = await reportsDb
+    .select({ customerName: retellCallContacts.customerName, customerPhone: retellCallContacts.customerPhone })
+    .from(retellCallContacts)
+    .where(eq(retellCallContacts.callId, callId))
+    .limit(1);
+
+  if (!existing) throw new RetellApiError("The caller verification record could not be prepared.", 500);
+  if (existing.customerPhone !== customerPhone) throw new RetellApiError("This call is already associated with a different phone number.", 409);
+  return !existing.customerName.trim();
+}
+
+export async function findVerifiedRetellCallContact(callId: string) {
+  const [contact] = await reportsDb
+    .select({ customerName: retellCallContacts.customerName, customerPhone: retellCallContacts.customerPhone })
+    .from(retellCallContacts)
+    .where(eq(retellCallContacts.callId, callId))
+    .limit(1);
+
+  if (!contact?.customerName.trim()) return null;
+  return contact;
+}
+
+export async function saveVerifiedRetellCallContact(callId: string, customerName: string, customerPhone: string) {
+  const [updated] = await reportsDb
+    .update(retellCallContacts)
+    .set({ customerName, customerPhone, updatedAt: new Date() })
+    .where(and(eq(retellCallContacts.callId, callId), eq(retellCallContacts.customerPhone, customerPhone)))
+    .returning({ customerName: retellCallContacts.customerName, customerPhone: retellCallContacts.customerPhone });
+
+  if (updated) return updated;
+
+  const [existing] = await reportsDb
+    .select({ callId: retellCallContacts.callId })
+    .from(retellCallContacts)
+    .where(eq(retellCallContacts.callId, callId))
+    .limit(1);
+
+  if (!existing) throw new RetellApiError("This verification link is invalid or expired.", 404);
+  throw new RetellApiError("The submitted phone number does not match the number that received this link.", 409);
+}

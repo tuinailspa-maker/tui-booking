@@ -26,15 +26,31 @@ export function jsonError(message: string, status: number) {
   return Response.json({ ok: false, error: message }, { status });
 }
 
-export function authorizeRetell(request: Request): boolean {
-  const secret = process.env.RETELL_WEBHOOK_SECRET;
-  if (!secret) return true;
+function matchesRetellSecret(request: Request, secret: string): boolean {
   const supplied = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "")
     ?? request.headers.get("x-retell-webhook-secret")
     ?? "";
   const expectedBytes = Buffer.from(secret);
   const suppliedBytes = Buffer.from(supplied);
   return expectedBytes.length === suppliedBytes.length && timingSafeEqual(expectedBytes, suppliedBytes);
+}
+
+export function authorizeRetell(request: Request): boolean {
+  const secret = process.env.RETELL_WEBHOOK_SECRET;
+  return secret ? matchesRetellSecret(request, secret) : true;
+}
+
+export function authorizeRetellConfigured(request: Request): boolean {
+  const secret = process.env.RETELL_WEBHOOK_SECRET?.trim();
+  return Boolean(secret && matchesRetellSecret(request, secret));
+}
+
+export function readCallId(value: unknown, required = true): string | null {
+  const callId = readText(value, "call_id", 128, required);
+  if (callId && !/^[A-Za-z0-9_-]{8,128}$/.test(callId)) {
+    throw new RetellApiError("call_id must be a valid Retell call identifier.", 400);
+  }
+  return callId;
 }
 
 export function readText(value: unknown, label: string, maxLength = MAX_TEXT_LENGTH, required = true): string | null {
