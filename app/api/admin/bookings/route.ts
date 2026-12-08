@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import { isVerifiedAdmin, verifyAdminSession } from "@/data/teamAccess";
 import { SQUARE_API_VERSION } from "@/data/squareConfig";
+import { bumpSquareSyncVersion } from "@/data/squareSync";
 import { getStaffRoster, isStaffFree } from "@/data/squareStaff";
 import { allServices, selectedServiceDuration, selectedServicePrice, serviceById, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
-import { BUSINESS_TIME_ZONE } from "@/data/staffSchedule";
+import { BUSINESS_TIME_ZONE, isWithinBusinessHours } from "@/data/staffSchedule";
 import { getSquareAvailableStarts } from "@/data/squareAvailability";
 import { buildWeeklyShiftsForDate, subtractBusyFromShifts, type StaffShiftWindow, type StaffShiftsMap } from "@/data/adminShifts";
 import { getServiceVariationLinks } from "@/data/squareVariations";
-import { buildGuestSegments, SegmentMappingError } from "@/data/squareSegments";
+import { buildGuestSegments, SegmentMappingError, type AppointmentSegment } from "@/data/squareSegments";
 import { extendVariationIndex, groupSquareBookings, loadVariationIndex, segmentVariationIds, reconcileSquareCheckouts, resolveBookingSelection, type ReconciledCheckout } from "@/data/squareCheckoutSync";
 
 const SQUARE_PRODUCTION_URL = "https://connect.squareup.com/v2";
@@ -40,6 +41,22 @@ type SquareCustomer = { given_name?: string; family_name?: string; phone_number?
 type SquareCatalogItem = { item_data?: { name?: string; variations?: { id: string; item_variation_data?: { name?: string; price_money?: { amount?: number } } }[] } };
 
 type ServiceSelection = { serviceIds: string[]; addOns: Record<string, ServiceAddOnKey> };
+
+function preserveSegmentTeamAssignments(
+  nextSegments: AppointmentSegment[],
+  currentSegments: NonNullable<SquareBooking["appointment_segments"]>,
+  fallbackTeamMemberId: string,
+): AppointmentSegment[] {
+  const teamMembersByVariation = new Map<string, string[]>();
+  for (const segment of currentSegments) {
+    if (!segment.service_variation_id || !segment.team_member_id) continue;
+    teamMembersByVariation.set(segment.service_variation_id, [...(teamMembersByVariation.get(segment.service_variation_id) ?? []), segment.team_member_id]);
+  }
+  return nextSegments.map((segment) => ({
+    ...segment,
+    team_member_id: teamMembersByVariation.get(segment.service_variation_id)?.shift() ?? fallbackTeamMemberId,
+  }));
+}
 
 function squareBaseUrl() {
   return process.env.SQUARE_ENVIRONMENT === "sandbox" ? SQUARE_SANDBOX_URL : SQUARE_PRODUCTION_URL;
@@ -325,6 +342,35 @@ export async function GET(request: Request) {
           .filter((serviceId, index, ids) => !parsed.serviceIds.includes(serviceId) && ids.indexOf(serviceId) === index)],
         addOns: Object.assign({}, ...segmentSelections.map((selection) => selection.addOns), parsed.addOns),
       };
+      let segmentCursor = booking.start_at ? Date.parse(booking.start_at) : Number.NaN;
+      const segmentTimeline = segments.map((segment, segmentIndex) => {
+        const durationMinutes = Math.max(0, segment.duration_minutes ?? 0);
+        const startAt = Number.isFinite(segmentCursor) ? new Date(segmentCursor).toISOString() : "";
+        segmentCursor += durationMinutes * 60_000;
+        const variationId = segment.service_variation_id;
+        const variationRef = variationId ? variationIndex.byVariationId.get(variationId) : undefined;
+        const addOnKey = variationId ? variationIndex.byAddonVariationId.get(variationId) : undefined;
+        const catalogSelection = variationId && !variationRef && !addOnKey
+          ? parseCatalogVariation(variationNames.get(variationId)?.name ?? "", variationNames.get(variationId)?.priceCents)
+          : { serviceIds: [], addOns: {} };
+        const serviceId = variationRef?.serviceId
+          ?? catalogSelection.serviceIds[0]
+          ?? (addOnKey ? parsed.serviceIds.find((id) => serviceById.get(id)?.addOn?.key === addOnKey) : undefined);
+        const service = serviceId ? serviceById.get(serviceId) : undefined;
+        const displayAddOn = variationRef?.addOnKey ?? catalogSelection.addOns[serviceId ?? ""] ?? addOnKey;
+        const serviceLabel = service
+          ? serviceDisplayNameWithAddOn(service, "en", displayAddOn)
+          : variationNames.get(variationId ?? "")?.name || "Unmapped Square service";
+        return {
+          bookingId: booking.id,
+          segmentIndex,
+          startAt,
+          durationMinutes,
+          teamMemberId: segment.team_member_id ?? "",
+          technician: segment.team_member_id ? staffNameById.get(segment.team_member_id) ?? "Unassigned" : "Unassigned",
+          serviceLabel,
+        };
+      });
       const customer = booking.customer_id ? customerById.get(booking.customer_id) : null;
       const fullName = [customer?.given_name, customer?.family_name].filter(Boolean).join(" ");
       const groupMarker = booking.seller_note?.match(/Booking request ([^,]+), guest (\d+)\/(\d+)/);
@@ -335,16 +381,18 @@ export async function GET(request: Request) {
         guestIndex: Number(groupMarker?.[2] ?? 1),
         status: booking.seller_note?.match(/\[TUI_STATUS:(BOOKED|CHECKED_IN|IN_SERVICE|CHECKED_OUT)\]/)?.[1] ?? (booking.seller_note?.includes("[TUI_WALK_IN]") ? "WALK_IN_WAITING" : booking.seller_note?.includes("[TUI_CHECKED_IN:") || booking.seller_note?.includes("[TUI_CHECKED_IN]") ? "CHECKED_IN" : booking.status ?? "UNKNOWN"),
         arrivalAt: booking.seller_note?.match(/\[TUI_CHECKED_IN:(\d{4}-\d{2}-\d{2}T[^\]]+)\]/)?.[1] ?? null,
-        startAt: booking.seller_note?.match(/\[TUI_QUEUE_AT:(\d{4}-\d{2}-\d{2}T[^\]]+)\]/)?.[1] ?? booking.start_at ?? "",
+        queueAt: booking.seller_note?.match(/\[TUI_QUEUE_AT:(\d{4}-\d{2}-\d{2}T[^\]]+)\]/)?.[1] ?? null,
+        startAt: booking.start_at ?? "",
         otherDateFrom: booking.seller_note?.match(/\[TUI_OTHER_DATE:(\d{4}-\d{2}-\d{2}T[^\]]+)\]/)?.[1] ?? null,
         customerName: `${fullName || "Square customer"}${extraGuests ? ` + ${extraGuests} ${extraGuests === 1 ? "guest" : "guests"}` : ""}`,
         phone: customer?.phone_number ?? "",
         technician: technicians.join(", ") || "Unassigned",
         serviceIds: serviceSelection.serviceIds,
         addOns: serviceSelection.addOns,
+        segments: segmentTimeline,
         sellerNote: booking.seller_note ?? "",
         customerNote: booking.customer_note ?? "",
-        durationMinutes: (booking.appointment_segments ?? []).reduce((sum, segment) => sum + (segment.duration_minutes ?? 0), 0),
+        durationMinutes: segments.reduce((sum, segment) => sum + (segment.duration_minutes ?? 0), 0),
       };
     });
     const groupedBookings = new Map<string, typeof individualBookings>();
@@ -377,8 +425,9 @@ export async function GET(request: Request) {
         customerName: guests[0].customerName,
         phone: guests[0].phone,
         technicians: Array.from(new Set(guests.flatMap((guest) => guest.technician.split(", ")))),
-        serviceIds: squareCheckout?.serviceIds ?? guests.map((guest) => guest.serviceIds),
-        addOns: squareCheckout?.addOns ?? guests.map((guest) => guest.addOns),
+        serviceIds: guests.map((guest) => guest.serviceIds),
+        addOns: guests.map((guest) => guest.addOns),
+        segments: guests.flatMap((guest) => guest.segments),
         guestNames: guests.map((guest) => guest.customerName),
         guestPhones: guests.map((guest) => guest.phone),
         durationMinutes: guests.reduce((sum, guest) => sum + guest.durationMinutes, 0),
@@ -430,7 +479,7 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "Square is not configured." }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }
   const body = await request.json().catch(() => null);
-  const bookingId = typeof body?.bookingId === "string" ? body.bookingId : "";
+  const bookingId = typeof body?.bookingId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(body.bookingId) ? body.bookingId : "";
   const teamMemberId = typeof body?.teamMemberId === "string" ? body.teamMemberId : "";
   const status = typeof body?.status === "string" && ["BOOKED", "CHECKED_IN", "IN_SERVICE", "CHECKED_OUT"].includes(body.status) ? body.status : "";
   const roster = await getStaffRoster(ADMIN_LOCATION_ID);
@@ -472,56 +521,67 @@ export async function PATCH(request: Request) {
     const plannedDuration = shouldUpdateServices && serviceIds
       ? serviceIds.reduce((sum, id) => { const service = serviceById.get(id); return sum + (service ? selectedServiceDuration(service, addOns[id]) : 0); }, 0)
       : currentSegments.reduce((sum, segment) => sum + (segment.duration_minutes ?? 0), 0);
-    if (Number.isFinite(bookingStartMs) && plannedDuration > 0) {
-      const memberIds = shouldAssign ? [teamMemberId] : Array.from(new Set(currentSegments.map((segment) => segment.team_member_id).filter((id): id is string => Boolean(id))));
-      const changedMemberOrDuration = shouldAssign ? currentSegments.some((segment) => segment.team_member_id !== teamMemberId) || shouldUpdateServices : shouldUpdateServices;
-      if (changedMemberOrDuration) {
-        for (const memberId of memberIds) {
-          const member = roster.find((item) => item.teamMemberId === memberId);
-          if (!member) continue;
-          // Self is excluded; Square availability is only consulted when moving to a different technician.
-          const free = await isStaffFree(ADMIN_LOCATION_ID, member, bookingStartMs, plannedDuration, {
-            excludeBookingIds: [bookingId],
-            checkSquareAvailability: shouldAssign && currentSegments.some((segment) => segment.team_member_id !== memberId),
-          });
-          if (!free) {
-            return NextResponse.json({ error: `${member.name} is not available for the full ${plannedDuration} min (existing booking, day off, or blocked time in Square).` }, { status: 409, headers: { "Cache-Control": "no-store" } });
-          }
-        }
-      }
+    if ((shouldAssign || shouldUpdateServices) && !Number.isFinite(bookingStartMs)) {
+      return NextResponse.json({ error: "Square did not return the appointment start time; refresh and try again." }, { status: 409, headers: { "Cache-Control": "no-store" } });
     }
-    const patch: Record<string, unknown> = { version: current.booking.version };
-    if (shouldAssign) patch.appointment_segments = current.booking.appointment_segments?.map((segment) => ({ ...segment, team_member_id: teamMemberId }));
+    if (shouldUpdateServices && current.booking.start_at && plannedDuration > 0 && !isWithinBusinessHours(current.booking.start_at, plannedDuration)) {
+      return NextResponse.json({ error: "The updated services would extend beyond the salon's business hours." }, { status: 409, headers: { "Cache-Control": "no-store" } });
+    }
+
+    let nextSegments = currentSegments as AppointmentSegment[];
+    if (shouldAssign) nextSegments = currentSegments.map((segment) => ({ ...segment, team_member_id: teamMemberId })) as AppointmentSegment[];
+    const patch: Record<string, unknown> = {
+      version: current.booking.version,
+      ...(current.booking.start_at ? { start_at: current.booking.start_at } : {}),
+    };
     if (shouldUpdateServices && serviceIds) {
-      const durationMinutes = serviceIds.reduce((sum, id) => {
-        const service = serviceById.get(id);
-        return sum + (service ? selectedServiceDuration(service, addOns[id]) : 0);
-      }, 0);
       const lines = serviceIds.map((id) => {
         const service = serviceById.get(id)!;
         return `${serviceDisplayNameWithAddOn(service, "en", addOns[id])} — $${selectedServicePrice(service, addOns[id])} (${selectedServiceDuration(service, addOns[id])} min)`;
       });
+      const serviceNote = `Services: ${lines.join("; ")}. Total ${plannedDuration} min.`;
       const oldNote = current.booking.seller_note ?? "";
-      const serviceNote = `Services: ${lines.join("; ")}. Total ${durationMinutes} min.`;
       const updatedNote = /Services:[\s\S]+?\. Total \d+ min\./.test(oldNote)
         ? oldNote.replace(/Services:[\s\S]+?\. Total \d+ min\./, serviceNote)
         : `${oldNote} ${serviceNote}`.trim();
       patch.seller_note = updatedNote.slice(0, 500);
-      if (current.booking.start_at) patch.start_at = current.booking.start_at;
-      const segments = current.booking.appointment_segments ?? [];
-      if (segments.length === 0) {
+      if (currentSegments.length === 0) {
         return NextResponse.json({ error: "This appointment has no service segments to update." }, { status: 400, headers: { "Cache-Control": "no-store" } });
       }
-      const segmentMemberId = shouldAssign ? teamMemberId : segments.find((segment) => segment.team_member_id)?.team_member_id;
-      if (!segmentMemberId) {
+      const fallbackTeamMemberId = shouldAssign ? teamMemberId : currentSegments.find((segment) => segment.team_member_id)?.team_member_id;
+      if (!fallbackTeamMemberId) {
         return NextResponse.json({ error: "Assign a technician before changing services." }, { status: 400, headers: { "Cache-Control": "no-store" } });
       }
       try {
-        patch.appointment_segments = buildGuestSegments(serviceIds, addOns, await getServiceVariationLinks(), segmentMemberId);
+        const rebuiltSegments = buildGuestSegments(serviceIds, addOns, await getServiceVariationLinks(), fallbackTeamMemberId);
+        nextSegments = shouldAssign
+          ? rebuiltSegments.map((segment) => ({ ...segment, team_member_id: teamMemberId }))
+          : preserveSegmentTeamAssignments(rebuiltSegments, currentSegments, fallbackTeamMemberId);
       } catch (error) {
         if (!(error instanceof SegmentMappingError)) throw error;
         return NextResponse.json({ error: error.message }, { status: 502, headers: { "Cache-Control": "no-store" } });
       }
+    }
+
+    if (shouldAssign || shouldUpdateServices) {
+      let segmentStartMs = bookingStartMs;
+      for (let index = 0; index < nextSegments.length; index += 1) {
+        const segment = nextSegments[index];
+        const durationMinutes = segment.duration_minutes;
+        const member = roster.find((item) => item.teamMemberId === segment.team_member_id);
+        if (member && durationMinutes > 0) {
+          const assignmentChanged = currentSegments[index]?.team_member_id !== segment.team_member_id;
+          const free = await isStaffFree(ADMIN_LOCATION_ID, member, segmentStartMs, durationMinutes, {
+            excludeBookingIds: [bookingId],
+            checkSquareAvailability: assignmentChanged && segmentStartMs === bookingStartMs,
+          });
+          if (!free) {
+            return NextResponse.json({ error: `${member.name} is not available for this ${durationMinutes} min service segment (existing booking, day off, or blocked time in Square).` }, { status: 409, headers: { "Cache-Control": "no-store" } });
+          }
+        }
+        segmentStartMs += durationMinutes * 60_000;
+      }
+      patch.appointment_segments = nextSegments;
     }
     if (status) {
       const marker = `[TUI_STATUS:${status}]`;
@@ -532,7 +592,20 @@ export async function PATCH(request: Request) {
       patch.seller_note = note;
     }
     const result = await squareRequest<{ booking: SquareBooking }>(`/bookings/${encodeURIComponent(bookingId)}`, "PUT", { booking: patch });
-    return NextResponse.json({ success: true, version: result.booking.version }, { headers: { "Cache-Control": "no-store" } });
+    await bumpSquareSyncVersion("booking.updated.admin").catch((error) => console.error("[v0] Admin booking update was not broadcast:", error instanceof Error ? error.message : error));
+    if (shouldAssign || shouldUpdateServices) {
+      const returnedStartMs = result.booking.start_at ? Date.parse(result.booking.start_at) : Number.NaN;
+      const returnedSegments = result.booking.appointment_segments ?? [];
+      const segmentsMatch = returnedSegments.length === nextSegments.length && nextSegments.every((segment, index) =>
+        returnedSegments[index]?.service_variation_id === segment.service_variation_id
+        && returnedSegments[index]?.duration_minutes === segment.duration_minutes
+        && returnedSegments[index]?.team_member_id === segment.team_member_id,
+      );
+      if (returnedStartMs !== bookingStartMs || !segmentsMatch) {
+        return NextResponse.json({ error: "Square returned a different appointment time or service assignment. Refresh the schedule to load the current Square booking." }, { status: 502, headers: { "Cache-Control": "no-store" } });
+      }
+    }
+    return NextResponse.json({ success: true, squareBookingId: result.booking.id, version: result.booking.version }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unable to update appointment.";
     return NextResponse.json({ error: message }, { status: 502, headers: { "Cache-Control": "no-store" } });

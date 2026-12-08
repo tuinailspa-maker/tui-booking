@@ -5,7 +5,7 @@ import { clearPrintReturnHash, isPrintReturn } from "@/lib/print-return";
 import Link from "next/link";
 import useSWR, { useSWRConfig } from "swr";
 import { useSquareSync } from "@/hooks/use-square-sync";
-import { AppointmentCalendar } from "./appointment-calendar";
+import { AppointmentCalendar, type CalendarBookingSegment } from "./appointment-calendar";
 import { buildWeeklyShiftsForDate, type StaffShiftsMap } from "@/data/adminShifts";
 import { AppointmentDrawer, type AppointmentStatus } from "./appointment-drawer";
 import { EndOfDayReport, REPORTS_CACHE_PREFIX } from "./end-of-day-report";
@@ -27,12 +27,14 @@ type AdminBooking = {
   status: string;
   startAt: string;
   arrivalAt?: string | null;
+  queueAt?: string | null;
   otherDateFrom?: string | null;
   customerName: string;
   phone: string;
   technicians: string[];
   serviceIds: string[][];
   addOns: Record<string, ServiceAddOnKey>[];
+  segments?: CalendarBookingSegment[];
   guestNames: string[];
   guestPhones: string[];
   durationMinutes: number;
@@ -586,6 +588,7 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
               onOpenSlot={isOwner ? openWalkInEditor : () => undefined}
               canManageColumns={isOwner}
               canCreateBookings={isOwner}
+              showArrivalTimes={activeTab === "queue"}
               hiddenColumns={hiddenColumns}
               onSelectBooking={(booking) => openAppointmentEditor(booking as AdminBooking)}
             />
