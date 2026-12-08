@@ -147,6 +147,15 @@ export function readLanguage(value: unknown): "vi" | "en" | "fr" {
   return language === "vi" || language === "fr" ? language : "en";
 }
 
+export function readRequiredLanguage(value: unknown): "vi" | "en" | "fr" {
+  if (typeof value !== "string") throw new RetellApiError("language must be VI, EN, or FR.", 400);
+  const language = value.trim().toLowerCase();
+  if (language !== "vi" && language !== "en" && language !== "fr") {
+    throw new RetellApiError("language must be VI, EN, or FR.", 400);
+  }
+  return language;
+}
+
 export function normalizeNorthAmericanPhone(value: unknown): string {
   if (typeof value !== "string") throw new RetellApiError("customer_phone must be a phone number.", 400);
   const phone = buildE164("1", value);
@@ -385,8 +394,21 @@ export function normalizeRetellPayload(body: Record<string, unknown>): Record<st
   };
 }
 
-export async function parseRetellJson(request: Request): Promise<Record<string, unknown>> {
-  return normalizeRetellPayload(await parseJson(request));
+export async function parseRetellJson(
+  request: Request,
+  options: { requireCallId?: boolean; requireLanguage?: boolean } = {},
+): Promise<Record<string, unknown>> {
+  const body = await parseJson(request);
+  const args = asRecord(body.args);
+  const call = asRecord(body.call);
+  const callId = args.call_id ?? body.call_id ?? call.call_id;
+  if (options.requireCallId && (callId === undefined || callId === null || (typeof callId === "string" && !callId.trim()))) {
+    throw new RetellApiError("call_id is required.", 400);
+  }
+  if (options.requireLanguage) {
+    readRequiredLanguage(firstNonEmpty([args.lang, args.language, body.lang, body.language]));
+  }
+  return normalizeRetellPayload(body);
 }
 
 export function errorResponse(error: unknown) {
