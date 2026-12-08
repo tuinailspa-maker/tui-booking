@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { buildE164 } from "@/data/phone";
 import { BUSINESS_TIME_ZONE } from "@/data/staffSchedule";
 import { SQUARE_API_VERSION, SQUARE_TEAM_MEMBER_IDS } from "@/data/squareConfig";
 
@@ -166,7 +167,7 @@ export class TwilioApiError extends Error {
 }
 
 export function getConfiguredTwilioFromNumber() {
-  return process.env.TWILIO_PHONE_NUMBER?.trim() || process.env.TWILIO_FROM_NUMBER?.trim() || "";
+  return process.env.TWILIO_PHONE_NUMBER?.trim() || "";
 }
 
 export async function sendSms(to: string, body: string) {
@@ -176,13 +177,19 @@ export async function sendSms(to: string, body: string) {
   const missing = [
     ...(!sid ? ["TWILIO_ACCOUNT_SID"] : []),
     ...(!token ? ["TWILIO_AUTH_TOKEN"] : []),
-    ...(!from ? ["TWILIO_PHONE_NUMBER (or TWILIO_FROM_NUMBER)"] : []),
+    ...(!from ? ["TWILIO_PHONE_NUMBER"] : []),
   ];
   if (!sid || !token || !from) throw new TwilioConfigurationError(missing);
+
+  const fromE164 = buildE164("1", from);
+  if (!fromE164) throw new TwilioConfigurationError(["TWILIO_PHONE_NUMBER (valid E.164 number)"]);
+  const toE164 = buildE164("1", to);
+  if (!toE164) throw new Error("SMS recipient must be a valid E.164 phone number or North American number.");
+
   const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`, {
     method: "POST",
     headers: { Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`, "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ To: to, From: from, Body: body }),
+    body: new URLSearchParams({ To: toE164, From: fromE164, Body: body }),
   });
   const data = await response.json().catch(() => ({})) as {
     sid?: unknown;

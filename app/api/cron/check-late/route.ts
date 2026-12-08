@@ -11,6 +11,7 @@ import {
   lateSmsBody,
   releaseLateNotification,
   sendSms,
+  TwilioApiError,
   squareCustomer,
   telegram,
   torontoTime,
@@ -28,13 +29,13 @@ export async function GET(request: Request) {
   try {
     const candidates = await lateBookingCandidates();
     const handled = await checkedInOrNotified(candidates.map((booking) => booking.id));
-    const results: Array<{ bookingId: string; sms: boolean; telegram: boolean; error?: string }> = [];
+    const results: Array<{ bookingId: string; sms: boolean; telegram: boolean; error?: string; code?: number | string | null }> = [];
 
     for (const booking of candidates) {
       if (handled.has(booking.id)) continue;
       if (!(await claimLateNotification(booking.id))) continue;
 
-      const outcome = { bookingId: booking.id, sms: false, telegram: false, error: undefined as string | undefined };
+      const outcome = { bookingId: booking.id, sms: false, telegram: false, error: undefined as string | undefined, code: undefined as number | string | null | undefined };
       try {
         const customer = await squareCustomer(booking.customer_id!);
         const name = customerName(customer);
@@ -46,7 +47,8 @@ export async function GET(request: Request) {
             await sendSms(phone, lateSmsBody(name, time));
             outcome.sms = true;
           } catch (error) {
-            outcome.error = error instanceof Error ? error.message : "SMS failed.";
+            outcome.error = error instanceof TwilioApiError ? error.twilioMessage : error instanceof Error ? error.message : "SMS failed.";
+            if (error instanceof TwilioApiError) outcome.code = error.code;
           }
         }
 
