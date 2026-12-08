@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { buildE164 } from "@/data/phone";
 import { getServiceVariationLinks } from "@/data/squareVariations";
 import {
@@ -36,13 +36,12 @@ function matchesRetellSecret(request: Request, secret: string): boolean {
 }
 
 export function authorizeRetell(request: Request): boolean {
-  const secret = process.env.RETELL_WEBHOOK_SECRET;
-  return secret ? matchesRetellSecret(request, secret) : true;
+  const secret = process.env.RETELL_WEBHOOK_SECRET?.trim();
+  return Boolean(secret && matchesRetellSecret(request, secret));
 }
 
 export function authorizeRetellConfigured(request: Request): boolean {
-  const secret = process.env.RETELL_WEBHOOK_SECRET?.trim();
-  return Boolean(secret && matchesRetellSecret(request, secret));
+  return authorizeRetell(request);
 }
 
 export function readCallId(value: unknown, required = true): string | null {
@@ -65,9 +64,9 @@ export function readText(value: unknown, label: string, maxLength = MAX_TEXT_LEN
 }
 
 export function readLanguage(value: unknown): "vi" | "en" | "fr" {
-  if (value === undefined) return "en";
-  if (value === "vi" || value === "en" || value === "fr") return value;
-  throw new RetellApiError("language must be vi, en, or fr.", 400);
+  if (typeof value !== "string") return "en";
+  const language = value.trim().toLowerCase();
+  return language === "vi" || language === "fr" ? language : "en";
 }
 
 export function normalizeNorthAmericanPhone(value: unknown): string {
@@ -140,6 +139,53 @@ export async function squareRequest<T>(path: string, init: RequestInit = {}): Pr
     throw new RetellApiError(detail || `Square request failed with HTTP ${response.status}.`, status);
   }
   return data;
+}
+
+type SquareCustomer = { id: string; phone_number?: string; given_name?: string; family_name?: string };
+
+export async function findSquareCustomerByPhone(phone: string): Promise<SquareCustomer | null> {
+  const normalizedPhone = normalizeNorthAmericanPhone(phone);
+  const searchVariants = [normalizedPhone, normalizedPhone.slice(2)];
+  const seen = new Set<string>();
+
+  for (const searchPhone of searchVariants) {
+    const result = await squareRequest<{ customers?: SquareCustomer[] }>("/customers/search", {
+      method: "POST",
+      body: JSON.stringify({ query: { filter: { phone_number: { exact: searchPhone } } }, limit: 20 }),
+    });
+    for (const customer of result.customers ?? []) {
+      if (seen.has(customer.id)) continue;
+      seen.add(customer.id);
+      if (!customer.phone_number) continue;
+      try {
+        if (normalizeNorthAmericanPhone(customer.phone_number) === normalizedPhone) return customer;
+      } catch {
+        // Ignore malformed phone values returned by Square rather than matching them loosely.
+      }
+    }
+  }
+
+  return null;
+}
+
+export async function findOrCreateSquareCustomer(name: string, phone: string, note?: string): Promise<SquareCustomer> {
+  const normalizedPhone = normalizeNorthAmericanPhone(phone);
+  const existing = await findSquareCustomerByPhone(normalizedPhone);
+  if (existing) return existing;
+
+  const [givenName, ...familyParts] = name.trim().split(/\s+/);
+  const result = await squareRequest<{ customer?: SquareCustomer }>("/customers", {
+    method: "POST",
+    body: JSON.stringify({
+      idempotency_key: createHash("sha256").update(`retell-customer:${normalizedPhone}`).digest("hex"),
+      given_name: givenName,
+      family_name: familyParts.join(" ") || undefined,
+      phone_number: normalizedPhone,
+      ...(note ? { note: note.slice(0, 500) } : {}),
+    }),
+  });
+  if (!result.customer?.id) throw new RetellApiError("Square did not return a customer profile.", 502);
+  return result.customer;
 }
 
 export function requireSquareLocation() {
@@ -224,6 +270,45 @@ export async function parseJson(request: Request): Promise<Record<string, unknow
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new RetellApiError("Request body must be a JSON object.", 400);
   return body as Record<string, unknown>;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function firstNonEmpty(values: unknown[]) {
+  return values.find((value) => value !== undefined && value !== null && (typeof value !== "string" || value.trim().length > 0));
+}
+
+export function normalizeRetellPayload(body: Record<string, unknown>): Record<string, unknown> {
+  const args = asRecord(body.args);
+  const call = asRecord(body.call);
+  const callId = args.call_id ?? body.call_id ?? call.call_id;
+  const sources = [args, body, call];
+  const phone = firstNonEmpty(sources.flatMap((source) => [
+    source.customer_phone,
+    source.caller_phone,
+    source.phone,
+    source.user_number,
+    source.from_number,
+  ]));
+  const callerName = firstNonEmpty(sources.flatMap((source) => [source.customer_name, source.caller_name, source.name]));
+  const language = firstNonEmpty([args.lang, args.language, body.lang, body.language]);
+
+  return {
+    ...body,
+    ...args,
+    call_id: callId === undefined || callId === null ? `call_${randomUUID().replace(/-/g, "")}` : callId,
+    customer_phone: args.customer_phone ?? body.customer_phone ?? phone,
+    caller_phone: args.caller_phone ?? body.caller_phone ?? phone,
+    customer_name: args.customer_name ?? body.customer_name ?? callerName,
+    caller_name: args.caller_name ?? body.caller_name ?? callerName,
+    language: language ?? "en",
+  };
+}
+
+export async function parseRetellJson(request: Request): Promise<Record<string, unknown>> {
+  return normalizeRetellPayload(await parseJson(request));
 }
 
 export function errorResponse(error: unknown) {

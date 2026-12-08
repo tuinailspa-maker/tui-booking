@@ -151,19 +151,42 @@ export function torontoTime(iso: string) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: BUSINESS_TIME_ZONE, hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(iso));
 }
 
+export class TwilioConfigurationError extends Error {
+  constructor(readonly missing: string[]) {
+    super(`Twilio SMS is not configured: missing ${missing.join(", ")}.`);
+    this.name = "TwilioConfigurationError";
+  }
+}
+
+export class TwilioApiError extends Error {
+  constructor(readonly statusCode: number, readonly code: number | string | null, readonly twilioMessage: string) {
+    super(twilioMessage);
+    this.name = "TwilioApiError";
+  }
+}
+
 export async function sendSms(to: string, body: string) {
-  const sid = process.env.TWILIO_ACCOUNT_SID;
-  const token = process.env.TWILIO_AUTH_TOKEN;
-  const from = process.env.TWILIO_PHONE_NUMBER || process.env.TWILIO_FROM_NUMBER;
-  if (!sid || !token || !from) throw new Error("Twilio is not configured.");
+  const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
+  const token = process.env.TWILIO_AUTH_TOKEN?.trim();
+  const from = process.env.TWILIO_PHONE_NUMBER?.trim() || process.env.TWILIO_FROM_NUMBER?.trim();
+  const missing = [
+    ...(!sid ? ["TWILIO_ACCOUNT_SID"] : []),
+    ...(!token ? ["TWILIO_AUTH_TOKEN"] : []),
+    ...(!from ? ["TWILIO_PHONE_NUMBER (or TWILIO_FROM_NUMBER)"] : []),
+  ];
+  if (!sid || !token || !from) throw new TwilioConfigurationError(missing);
   const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`, {
     method: "POST",
     headers: { Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`, "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ To: to, From: from, Body: body }),
   });
   if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    throw new Error(`Twilio: ${data.message ?? response.status}`);
+    const data = await response.json().catch(() => ({})) as { code?: number | string; message?: string };
+    throw new TwilioApiError(
+      response.status,
+      data.code ?? null,
+      typeof data.message === "string" ? data.message : `Twilio rejected the SMS request with HTTP ${response.status}.`,
+    );
   }
 }
 

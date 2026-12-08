@@ -1,5 +1,5 @@
 import { findVerifiedRetellCallContact } from "@/data/retellCallContacts";
-import { errorResponse, authorizeRetell, normalizeNorthAmericanPhone, parseJson, readCallId, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
+import { errorResponse, authorizeRetell, findSquareCustomerByPhone, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
 
 const SIX_MONTHS_MS = 183 * 24 * 60 * 60 * 1000;
 const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
@@ -14,27 +14,19 @@ type SquareBooking = {
 type SquareVariation = { id?: string; item_variation_data?: { name?: string } };
 
 async function searchCustomer(phone: string | null, name: string | null): Promise<SquareCustomer | null> {
-  const attempts: Record<string, unknown>[] = [];
-  if (phone) attempts.push({ phone_number: { exact: phone } });
-  if (name) {
-    const [given, ...family] = name.split(/\s+/);
-    attempts.push({ given_name: { fuzzy: given }, ...(family.length ? { family_name: { fuzzy: family.join(" ") } } : {}) });
-  }
-  for (const filter of attempts) {
-    const result = await squareRequest<{ customers?: SquareCustomer[] }>("/customers/search", {
-      method: "POST",
-      body: JSON.stringify({ query: { filter }, limit: 10 }),
-    });
-    const customers = result.customers ?? [];
-    if (phone) {
-      const exactPhone = customers.find((customer) => customer.phone_number === phone);
-      if (exactPhone) return exactPhone;
-      continue;
-    }
-    const exactMatches = customers.filter((customer) => `${customer.given_name ?? ""} ${customer.family_name ?? ""}`.trim().toLowerCase() === name?.toLowerCase());
-    if (exactMatches.length === 1) return exactMatches[0];
-    if (exactMatches.length > 1) throw new RetellApiError("Multiple Square customers have that name. Provide the customer phone number to identify the right record.", 409);
-  }
+  if (phone) return findSquareCustomerByPhone(phone);
+  if (!name) return null;
+
+  const [given, ...family] = name.split(/\s+/);
+  const result = await squareRequest<{ customers?: SquareCustomer[] }>("/customers/search", {
+    method: "POST",
+    body: JSON.stringify({ query: { filter: { given_name: { fuzzy: given }, ...(family.length ? { family_name: { fuzzy: family.join(" ") } } : {}) } }, limit: 20 }),
+  });
+  const exactMatches = (result.customers ?? []).filter((customer) =>
+    `${customer.given_name ?? ""} ${customer.family_name ?? ""}`.trim().toLowerCase() === name.toLowerCase(),
+  );
+  if (exactMatches.length === 1) return exactMatches[0];
+  if (exactMatches.length > 1) throw new RetellApiError("Multiple Square customers have that name. Provide the customer phone number to identify the right record.", 409);
   return null;
 }
 
@@ -75,7 +67,7 @@ async function readServiceNames(bookings: SquareBooking[]) {
 export async function POST(request: Request) {
   if (!authorizeRetell(request)) return Response.json({ ok: false, error: "Unauthorized webhook request." }, { status: 401 });
   try {
-    const body = await parseJson(request);
+    const body = await parseRetellJson(request);
     const callId = readCallId(body.call_id, false);
     const verifiedContact = callId ? await findVerifiedRetellCallContact(callId) : null;
     const name = verifiedContact?.customerName ?? readText(body.customer_name, "customer_name", 120, false);
@@ -84,7 +76,7 @@ export async function POST(request: Request) {
     const phone = verifiedContact?.customerPhone ?? (rawPhone ? normalizeNorthAmericanPhone(rawPhone) : null);
     const locationId = requireSquareLocation();
     const customer = await searchCustomer(phone, name);
-    if (!customer) return Response.json({ ok: true, customer: null, completed: [], upcoming: [], message: "No matching Square customer was found." });
+    if (!customer) return Response.json({ ok: true, found: false, should_create_profile: true, suggested_popup: true, customer: null, completed: [], upcoming: [], message: "No matching Square customer was found." });
 
     const bookings = await listCustomerBookings(customer.id, locationId);
     const serviceNames = await readServiceNames(bookings);
@@ -106,6 +98,7 @@ export async function POST(request: Request) {
 
     return Response.json({
       ok: true,
+      found: true,
       customer: {
         id: customer.id,
         name: [customer.given_name, customer.family_name].filter(Boolean).join(" ") || null,

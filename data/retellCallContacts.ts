@@ -33,6 +33,20 @@ export async function findVerifiedRetellCallContact(callId: string) {
   return contact;
 }
 
+export async function getPendingRetellCallContact(callId: string, customerPhone: string) {
+  const [contact] = await reportsDb
+    .select({ customerName: retellCallContacts.customerName, customerPhone: retellCallContacts.customerPhone })
+    .from(retellCallContacts)
+    .where(eq(retellCallContacts.callId, callId))
+    .limit(1);
+
+  if (!contact) throw new RetellApiError("This verification link is invalid or expired.", 404);
+  if (contact.customerPhone !== customerPhone) {
+    throw new RetellApiError("The submitted phone number does not match the number that received this link.", 409);
+  }
+  return contact;
+}
+
 export async function saveVerifiedRetellCallContact(callId: string, customerName: string, customerPhone: string) {
   const [updated] = await reportsDb
     .update(retellCallContacts)
