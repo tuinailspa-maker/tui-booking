@@ -1,19 +1,28 @@
 import { createHash } from "node:crypto";
 import { findVerifiedRetellCallContact } from "@/data/retellCallContacts";
-import { errorResponse, retellAuthError, findOrCreateSquareCustomer, findService, getEligibleTeamMembers, getLiveService, isRepairTimeAllowed, matchTeamById, normalizeNorthAmericanPhone, parseRetellJson, parseStartAt, readCallId, readCategory, readLanguage, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
+import { errorResponse, retellAuthError, findOrCreateSquareCustomer, findSquareCustomerByPhone, findService, getEligibleTeamMembers, getLiveService, isRepairTimeAllowed, matchTeamById, normalizeNorthAmericanPhone, parseRetellJson, parseStartAt, readCallId, readCategory, readLanguage, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
 
 type SquareAvailability = { start_at?: string; appointment_segments?: { team_member_id?: string; duration_minutes?: number }[] };
-type SquareBooking = { id: string; start_at?: string; status?: string; appointment_segments?: { duration_minutes?: number; team_member_id?: string; service_variation_id?: string }[] };
+type SquareBooking = { id: string; version?: number; start_at?: string; status?: string; appointment_segments?: { duration_minutes?: number; team_member_id?: string; service_variation_id?: string }[] };
 
 export async function POST(request: Request) {
   const authError = retellAuthError(request);
   if (authError) return authError;
   try {
     const body = await parseRetellJson(request);
-    const callId = readCallId(body.call_id, false);
+    const testMode = body.test_mode === "create_and_cancel";
+    if (body.test_mode !== undefined && !testMode) {
+      throw new RetellApiError('test_mode must be "create_and_cancel" when provided.', 400);
+    }
+    const callId = readCallId(body.call_id, testMode);
+    if (testMode && !callId?.startsWith("qa-prod-")) {
+      throw new RetellApiError('create_and_cancel requires a unique call_id beginning with "qa-prod-".', 400);
+    }
     const verifiedContact = callId ? await findVerifiedRetellCallContact(callId) : null;
-    const customerName = verifiedContact?.customerName ?? readText(body.customer_name, "customer_name", 120)!;
-    const customerPhone = verifiedContact?.customerPhone ?? normalizeNorthAmericanPhone(readText(body.customer_phone, "customer_phone", 50)!);
+    const customerNameInput = verifiedContact?.customerName ?? readText(body.customer_name, "customer_name", 120, testMode);
+    const rawCustomerPhone = verifiedContact?.customerPhone ?? readText(body.customer_phone, "customer_phone", 50, testMode);
+    if (!rawCustomerPhone) throw new RetellApiError("customer_phone is required.", 400);
+    const customerPhone = normalizeNorthAmericanPhone(rawCustomerPhone);
     const language = readLanguage(body.language);
     const category = readCategory(body.service_category);
     const serviceName = readText(body.service_name, "service_name", 160)!;
@@ -54,11 +63,19 @@ export async function POST(request: Request) {
       throw new RetellApiError("The selected technician is not allowed for this waxing service.", 400);
     }
 
-    const customer = await findOrCreateSquareCustomer(customerName, customerPhone, notes);
+    const existingCustomer = testMode ? await findSquareCustomerByPhone(customerPhone) : null;
+    if (testMode && !existingCustomer) {
+      throw new RetellApiError("No existing Square customer was found; test mode will not create a customer profile.", 409);
+    }
+    const customerName = customerNameInput ?? ([existingCustomer?.given_name, existingCustomer?.family_name].filter(Boolean).join(" ") || "Square customer");
+    const customer = existingCustomer ?? await findOrCreateSquareCustomer(customerName, customerPhone, notes);
+    const bookingIdempotencyKey = testMode
+      ? createHash("sha256").update(`retell-booking-test:${callId}`).digest("hex")
+      : createHash("sha256").update(["retell-booking", customerPhone, startAt.toISOString(), liveService.variationId, teamMemberId].join(":")).digest("hex");
     const booking = await squareRequest<{ booking: SquareBooking }>("/bookings", {
       method: "POST",
       body: JSON.stringify({
-        idempotency_key: createHash("sha256").update(["retell-booking", customerPhone, startAt.toISOString(), liveService.variationId, teamMemberId].join(":")).digest("hex"),
+        idempotency_key: bookingIdempotencyKey,
         booking: {
           location_id: locationId,
           start_at: startAt.toISOString(),
@@ -75,6 +92,38 @@ export async function POST(request: Request) {
     });
     const confirmed = booking.booking;
     if (!confirmed?.id) throw new RetellApiError("Square did not return a booking confirmation.", 502);
+
+    if (testMode) {
+      try {
+        const bookingToCancel = typeof confirmed.version === "number"
+          ? confirmed
+          : (await squareRequest<{ booking?: SquareBooking }>(`/bookings/${encodeURIComponent(confirmed.id)}`)).booking;
+        if (!bookingToCancel || typeof bookingToCancel.version !== "number") {
+          throw new RetellApiError("Square created the booking but did not return a version required for cancellation.", 502);
+        }
+        const cancellation = await squareRequest<{ booking?: SquareBooking }>(`/bookings/${encodeURIComponent(confirmed.id)}/cancel`, {
+          method: "POST",
+          body: JSON.stringify({
+            idempotency_key: createHash("sha256").update(`retell-booking-test-cancel:${callId}`).digest("hex"),
+            booking_version: bookingToCancel.version,
+          }),
+        });
+        return Response.json({
+          ok: true,
+          test_mode: "create_and_cancel",
+          created: { booking_id: confirmed.id, status: confirmed.status ?? "ACCEPTED", start_at: confirmed.start_at ?? startAt.toISOString() },
+          cancellation: { ok: true, booking_id: cancellation.booking?.id ?? confirmed.id, status: cancellation.booking?.status ?? "UNKNOWN" },
+        }, { status: 200 });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Square cancellation failed.";
+        return Response.json({
+          ok: false,
+          test_mode: "create_and_cancel",
+          created: { booking_id: confirmed.id, status: confirmed.status ?? "ACCEPTED", start_at: confirmed.start_at ?? startAt.toISOString() },
+          cancellation: { ok: false, error: message },
+        }, { status: 502 });
+      }
+    }
 
     return Response.json({ ok: true, booking_id: confirmed.id, summary: {
       customer_name: customerName,

@@ -165,10 +165,14 @@ export class TwilioApiError extends Error {
   }
 }
 
+export function getConfiguredTwilioFromNumber() {
+  return process.env.TWILIO_PHONE_NUMBER?.trim() || process.env.TWILIO_FROM_NUMBER?.trim() || "";
+}
+
 export async function sendSms(to: string, body: string) {
   const sid = process.env.TWILIO_ACCOUNT_SID?.trim();
   const token = process.env.TWILIO_AUTH_TOKEN?.trim();
-  const from = process.env.TWILIO_PHONE_NUMBER?.trim() || process.env.TWILIO_FROM_NUMBER?.trim();
+  const from = getConfiguredTwilioFromNumber();
   const missing = [
     ...(!sid ? ["TWILIO_ACCOUNT_SID"] : []),
     ...(!token ? ["TWILIO_AUTH_TOKEN"] : []),
@@ -180,14 +184,27 @@ export async function sendSms(to: string, body: string) {
     headers: { Authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`, "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ To: to, From: from, Body: body }),
   });
+  const data = await response.json().catch(() => ({})) as {
+    sid?: unknown;
+    status?: unknown;
+    from?: unknown;
+    to?: unknown;
+    code?: number | string;
+    message?: string;
+  };
   if (!response.ok) {
-    const data = await response.json().catch(() => ({})) as { code?: number | string; message?: string };
     throw new TwilioApiError(
       response.status,
       data.code ?? null,
       typeof data.message === "string" ? data.message : `Twilio rejected the SMS request with HTTP ${response.status}.`,
     );
   }
+  return {
+    sid: typeof data.sid === "string" ? data.sid : null,
+    status: typeof data.status === "string" ? data.status : null,
+    from: typeof data.from === "string" ? data.from : null,
+    to: typeof data.to === "string" ? data.to : null,
+  };
 }
 
 // Owner alerts are best-effort: failures are logged and never surface to the guest-facing kiosk.
