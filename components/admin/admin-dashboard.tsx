@@ -5,11 +5,8 @@ import { clearPrintReturnHash, isPrintReturn } from "@/lib/print-return";
 import Link from "next/link";
 import useSWR, { useSWRConfig } from "swr";
 import { useSquareSync } from "@/hooks/use-square-sync";
-import {
-  AppointmentCalendar,
-  type StaffShiftWindow,
-  type StaffShiftsMap,
-} from "./appointment-calendar";
+import { AppointmentCalendar } from "./appointment-calendar";
+import { buildWeeklyShiftsForDate, type StaffShiftsMap } from "@/data/adminShifts";
 import { AppointmentDrawer, type AppointmentStatus } from "./appointment-drawer";
 import { EndOfDayReport, REPORTS_CACHE_PREFIX } from "./end-of-day-report";
 import { TeamAccessSettings } from "./team-access-settings";
@@ -71,64 +68,6 @@ const CHECKED_OUT_STORAGE_KEY = "tui-admin-checked-out";
 const SESSION_EVENT = "tui-admin-session-change";
 const CHECKOUT_EVENT = "tui-admin-checkout-change";
 
-function getTorontoDayOfWeek(dateStr: string): number {
-  // 0 = Chủ nhật, 1 = Thứ 2, 2 = Thứ 3, 3 = Thứ 4, 4 = Thứ 5, 5 = Thứ 6, 6 = Thứ 7
-  const [y, m, d] = dateStr.split("-").map(Number);
-  return new Date(Date.UTC(y, (m || 1) - 1, d || 1, 12, 0, 0)).getUTCDay();
-}
-
-export function buildWeeklyShiftsForDate(dateStr: string): StaffShiftsMap {
-  const dow = getTorontoDayOfWeek(dateStr);
-
-  const jennyByDay: Record<number, StaffShiftWindow[]> = {
-    1: [{ startMinute: 8 * 60, endMinute: 19 * 60 }],  // Thứ 2: 8am - 7pm
-    2: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],  // Thứ 3: 8am - 12pm
-    3: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],  // Thứ 4: 8am - 12pm
-    4: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],  // Thứ 5: 8am - 12pm
-    5: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],  // Thứ 6: 8am - 12pm
-    6: [{ startMinute: 8 * 60, endMinute: 10 * 60 }],  // Thứ 7: 8am - 10am
-    0: [{ startMinute: 8 * 60, endMinute: 12 * 60 }],  // Chủ nhật: 8am - 12pm
-  };
-
-  const melikaByDay: Record<number, StaffShiftWindow[]> = {
-    2: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 3: 12pm - 6pm
-    4: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 5: 12pm - 6pm
-    5: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 6: 12pm - 6pm
-  };
-
-  const nanaByDay: Record<number, StaffShiftWindow[]> = {
-    3: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 4: 12pm - 6pm
-    4: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 5: 12pm - 6pm
-    5: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 6: 12pm - 6pm
-  };
-
-  const option1ByDay: Record<number, StaffShiftWindow[]> = {
-    0: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Chủ nhật: 10am - 6pm
-    1: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Thứ 2: 10am - 6pm
-    2: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Thứ 3: 10am - 6pm
-    3: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Thứ 4: 10am - 6pm
-    4: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Thứ 5: 10am - 6pm
-    5: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Thứ 6: 10am - 6pm
-    6: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Thứ 7: 10am - 6pm
-  };
-
-  const option2ByDay: Record<number, StaffShiftWindow[]> = {
-    2: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 3: 12pm - 6pm
-    3: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 4: 12pm - 6pm
-    4: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 5: 12pm - 6pm
-    5: [{ startMinute: 12 * 60, endMinute: 18 * 60 }], // Thứ 6: 12pm - 6pm
-    6: [{ startMinute: 10 * 60, endMinute: 18 * 60 }], // Thứ 7: 10am - 6pm
-    0: [{ startMinute: 9 * 60, endMinute: 11 * 60 }],  // Chủ nhật: 9am - 11am
-  };
-
-  return {
-    Jenny: jennyByDay[dow] ?? [],
-    Melika: melikaByDay[dow] ?? [],
-    Nana: nanaByDay[dow] ?? [],
-    "Option 1": option1ByDay[dow] ?? [],
-    "Option 2": option2ByDay[dow] ?? [],
-  };
-}
 
 function readSessionHint() {
   if (typeof window === "undefined") return false;

@@ -76,10 +76,12 @@
 
 .admin-calendar-wrap .admin-staff-header {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 0;
-  padding: 0 4px;
+  gap: 3px;
+  min-height: 50px;
+  padding: 4px;
   text-align: center;
 }
 
@@ -89,9 +91,28 @@
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.04em;
-  line-height: 1;
+  line-height: 1.1;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.admin-calendar-wrap .admin-staff-shift {
+  max-width: 100%;
+  overflow: hidden;
+  color: #6b7280;
+  font-size: 8px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-calendar-wrap .admin-shift-cell {
+  position: absolute;
+  z-index: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
 }
 
 @media (min-width: 768px) {
