@@ -7,10 +7,22 @@ import { getClosingTimeForDate } from "@/data/staffSchedule";
 import type { StaffShiftWindow, StaffShiftsMap } from "@/data/adminShifts";
 import "./appointment-calendar.css";
 
+export type CalendarBookingSegment = {
+  bookingId: string;
+  segmentIndex: number;
+  startAt: string;
+  durationMinutes: number;
+  teamMemberId: string;
+  technician: string;
+  serviceLabel: string;
+};
+
 export type CalendarBooking = {
   id: string;
   status: string;
   startAt: string;
+  arrivalAt?: string | null;
+  queueAt?: string | null;
   otherDateFrom?: string | null;
   customerName: string;
   phone?: string;
@@ -18,6 +30,7 @@ export type CalendarBooking = {
   technicians: string[];
   durationMinutes: number;
   serviceIds: string[][];
+  segments?: CalendarBookingSegment[];
   squarePayment?: { totalCents: number } | null;
 };
 
@@ -44,6 +57,7 @@ type AppointmentCalendarProps = {
   staffShifts?: StaffShiftsMap;
   canManageColumns?: boolean;
   canCreateBookings?: boolean;
+  showArrivalTimes?: boolean;
   hiddenColumns?: Set<string>;
 };
 
@@ -197,6 +211,46 @@ function serviceSummary(booking: CalendarBooking) {
   return `${names.slice(0, 2).join(" · ")}${names.length > 2 ? ` +${names.length - 2} more` : ""}`;
 }
 
+type CalendarItem = {
+  key: string;
+  booking: CalendarBooking;
+  startAt: string;
+  durationMinutes: number;
+  technician: string;
+  serviceLabel: string;
+};
+
+function calendarItems(booking: CalendarBooking): CalendarItem[] {
+  const segments = (booking.segments ?? []).filter((segment) => segment.startAt && segment.durationMinutes > 0);
+  if (segments.length > 0) {
+    return segments.map((segment) => ({
+      key: `${segment.bookingId}:${segment.segmentIndex}`,
+      booking,
+      startAt: segment.startAt,
+      durationMinutes: segment.durationMinutes,
+      technician: segment.technician,
+      serviceLabel: segment.serviceLabel,
+    }));
+  }
+  return booking.technicians.map((technician, index) => ({
+    key: `${booking.id}:fallback:${index}`,
+    booking,
+    startAt: booking.startAt,
+    durationMinutes: booking.durationMinutes,
+    technician,
+    serviceLabel: serviceSummary(booking),
+  }));
+}
+
+function bookingTimeSummary(booking: CalendarBooking, showArrivalTimes: boolean) {
+  const arrivalAt = booking.arrivalAt || booking.queueAt;
+  if (showArrivalTimes && arrivalAt) return timeLabel(localMinutes(arrivalAt));
+  const times = Array.from(new Set((booking.segments ?? [])
+    .filter((segment) => segment.startAt)
+    .map((segment) => timeLabel(localMinutes(segment.startAt)))));
+  return times.length > 1 ? times.join(" · ") : timeLabel(localMinutes(booking.startAt));
+}
+
 function statusInfo(booking: CalendarBooking, checkedOut: boolean) {
   if (booking.status === "MERGED") return { label: "Merged", className: "is-merged" };
   if (booking.squarePayment) {
@@ -255,6 +309,7 @@ export function AppointmentCalendar({
   staffShifts,
   canManageColumns = false,
   canCreateBookings = false,
+  showArrivalTimes = false,
   hiddenColumns = NO_HIDDEN_COLUMNS,
 }: AppointmentCalendarProps) {
   const ALL_COLUMNS = Array.from(new Set(staffNames.filter((name) => name && name !== "Walk-in")));
@@ -279,12 +334,11 @@ export function AppointmentCalendar({
   const closingTime = getClosingTimeForDate(date);
   const [closingHour, closingMinute] = closingTime.split(":").map(Number);
   const closingAt = closingHour * 60 + closingMinute;
-  const columnBookings = bookings.filter((booking) =>
-    booking.technicians.some((name) => STAFF.includes(name))
-  );
-  const bookingSpans = columnBookings.map((booking) => {
-    const start = localMinutes(booking.startAt);
-    return { start, end: start + Math.max(15, booking.durationMinutes || 30) };
+  const displayItems = bookings.flatMap(calendarItems);
+  const columnBookings = displayItems.filter((item) => STAFF.includes(item.technician));
+  const bookingSpans = columnBookings.map((item) => {
+    const start = localMinutes(item.startAt);
+    return { start, end: start + Math.max(15, item.durationMinutes || 30) };
   });
   const outsideHoursCount = bookingSpans.filter(
     ({ start, end }) => start < HOURS_START_MINUTE || end > HOURS_END_MINUTE
@@ -339,7 +393,7 @@ export function AppointmentCalendar({
               }}
               onClick={() => onSelectBooking(booking)}
             >
-              <strong>{timeLabel(localMinutes(booking.startAt))}</strong>
+              <strong>{bookingTimeSummary(booking, showArrivalTimes)}</strong>
               <span>
                 <b>{booking.customerName || "Walk-in guest"}</b>
                 {booking.otherDateFrom && (
@@ -440,18 +494,17 @@ export function AppointmentCalendar({
               {STAFF.map((staff) => {
                 const techStyle = getPastelStyle(staff);
                 const shiftWindows = staffShifts?.[staff] ?? [];
-                const assigned = bookings.filter((booking) => {
-                  const start = localMinutes(booking.startAt);
-                  if (start < START_MINUTE || start >= endMinute) return false;
-                  return booking.technicians.includes(staff);
+                const assigned = columnBookings.filter((item) => {
+                  const start = localMinutes(item.startAt);
+                  return start >= START_MINUTE && start < endMinute && item.technician === staff;
                 });
                 const lanes = layoutLanes(
-                  assigned.map((booking) => {
-                    const start = localMinutes(booking.startAt);
+                  assigned.map((item) => {
+                    const start = localMinutes(item.startAt);
                     return {
-                      id: booking.id,
+                      id: item.key,
                       start,
-                      end: start + Math.max(15, booking.durationMinutes || 30),
+                      end: start + Math.max(15, item.durationMinutes || 30),
                     };
                   })
                 );
@@ -510,23 +563,24 @@ export function AppointmentCalendar({
                           }
                         />
                       ))}
-                    {assigned.map((booking) => {
-                      const start = localMinutes(booking.startAt);
-                      const duration = Math.max(15, booking.durationMinutes || 30);
+                    {assigned.map((item) => {
+                      const booking = item.booking;
+                      const start = localMinutes(item.startAt);
+                      const duration = Math.max(15, item.durationMinutes || 30);
                       const top = ((start - START_MINUTE) / 30) * HALF_HOUR_HEIGHT;
                       const height = Math.min(
                         columnHeight - top,
                         Math.max(34, (duration / 30) * HALF_HOUR_HEIGHT - 3)
                       );
                       const status = statusInfo(booking, checkedOut[booking.id] === true);
-                      const { lane, lanes: laneCount } = lanes.get(booking.id) ?? {
+                      const { lane, lanes: laneCount } = lanes.get(item.key) ?? {
                         lane: 0,
                         lanes: 1,
                       };
                       return (
                         <button
                           type="button"
-                          key={booking.id}
+                          key={item.key}
                           className={`admin-calendar-card ${status.className}`}
                           style={{
                             top: `${top}px`,
@@ -548,13 +602,11 @@ export function AppointmentCalendar({
                               Different date · {otherDateLabel(booking.otherDateFrom, false)}
                             </i>
                           )}
-                          <small>{serviceSummary(booking)}</small>
+                          <small>{item.serviceLabel || serviceSummary(booking)}</small>
                           <small>
                             {[
                               booking.phone,
-                              booking.technicians
-                                .filter((name) => name !== "Unassigned")
-                                .join(", ") || "Unassigned",
+                              item.technician !== "Unassigned" ? item.technician : "Unassigned",
                               booking.estimatedSubtotal !== undefined
                                 ? `$${booking.estimatedSubtotal.toFixed(2)}`
                                 : "",
