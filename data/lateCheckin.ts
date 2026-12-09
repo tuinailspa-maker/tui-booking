@@ -19,6 +19,7 @@ export type SquareBooking = {
   status?: string;
   start_at?: string;
   customer_id?: string;
+  location_id?: string;
   seller_note?: string;
   appointment_segments?: { team_member_id?: string; service_variation_id?: string; service_variation_version?: number; duration_minutes?: number }[];
 };
@@ -47,11 +48,25 @@ function ensureTable() {
 
 export async function recordCheckIn(bookingId: string, checkedInAt: Date) {
   await ensureTable();
-  await pool.query(
+  const result = await pool.query(
     `INSERT INTO booking_checkin_status (booking_id, checked_in_at) VALUES ($1, $2)
-     ON CONFLICT (booking_id) DO UPDATE SET checked_in_at = COALESCE(booking_checkin_status.checked_in_at, EXCLUDED.checked_in_at), updated_at = now()`,
+     ON CONFLICT (booking_id) DO UPDATE SET checked_in_at = EXCLUDED.checked_in_at, updated_at = now()
+     WHERE booking_checkin_status.checked_in_at IS NULL
+     RETURNING booking_id`,
     [bookingId, checkedInAt.toISOString()],
   );
+  return (result.rowCount ?? 0) === 1;
+}
+
+export async function checkInTimestamps(bookingIds: string[]) {
+  if (!bookingIds.length) return new Map<string, string>();
+  await ensureTable();
+  const result = await pool.query<{ booking_id: string; checked_in_at: Date }>(
+    `SELECT booking_id, checked_in_at FROM booking_checkin_status
+     WHERE booking_id = ANY($1::text[]) AND checked_in_at IS NOT NULL`,
+    [bookingIds],
+  );
+  return new Map(result.rows.map((row) => [row.booking_id, new Date(row.checked_in_at).toISOString()]));
 }
 
 export async function checkedInOrNotified(bookingIds: string[]) {
@@ -125,7 +140,7 @@ export async function lateBookingCandidates(now = new Date()) {
     if (!Number.isFinite(startAt) || startAt < earliestStart || startAt > latestStart) return false;
     if (INACTIVE_STATUSES.includes(booking.status ?? "")) return false;
     const note = booking.seller_note ?? "";
-    return Boolean(booking.customer_id) && !note.includes("[TUI_CHECKED_IN") && !note.includes("[TUI_WALK_IN]");
+    return Boolean(booking.customer_id) && !note.includes("[CHECKED_IN]") && !note.includes("[TUI_CHECKED_IN") && !note.includes("[TUI_WALK_IN]");
   });
 }
 
