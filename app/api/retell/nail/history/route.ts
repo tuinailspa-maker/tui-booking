@@ -78,17 +78,26 @@ export async function POST(request: Request) {
     const locationId = requireSquareLocation();
     let customer = await searchCustomer(phone, name);
     let profileCreated = false;
-    if (!customer && phone) {
+    if (!customer && phone && verifiedContact) {
       customer = await findOrCreateSquareCustomer(
         name ?? "Phone customer",
         phone,
-        verifiedContact
-          ? "Verified caller profile created during Retell customer history lookup."
-          : "Customer profile created during Retell customer history lookup.",
+        "Verified caller profile created during Retell customer history lookup.",
       );
       profileCreated = true;
     }
-    if (!customer) return Response.json({ ok: true, found: false, should_create_profile: true, suggested_popup: true, customer: null, completed: [], upcoming: [], message: "No matching Square customer was found; a phone number is needed to create a profile." });
+    if (!customer) return Response.json({
+      ok: true,
+      found: false,
+      should_create_profile: Boolean(phone && verifiedContact),
+      suggested_popup: !verifiedContact,
+      customer: null,
+      completed: [],
+      upcoming: [],
+      message: verifiedContact
+        ? "No matching Square customer was found; a phone number is needed to create a profile."
+        : "No matching Square customer was found; verify the caller before creating a profile.",
+    });
 
     const bookings = await listCustomerBookings(customer.id, locationId);
     const serviceNames = await readServiceNames(bookings);
