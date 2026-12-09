@@ -13,8 +13,8 @@ type Action = "push15" | "cancel" | "rebook";
 
 export default function LateActionClient() {
   const searchParams = useSearchParams();
-  const bookingId = searchParams.get("id") ?? "";
-  const token = searchParams.get("token") ?? "";
+  const bookingId = searchParams.get("id") ?? searchParams.get("booking_id") ?? "";
+  const token = searchParams.get("t") ?? searchParams.get("token") ?? "";
   const credentialsPresent = /^[A-Za-z0-9_-]{1,64}$/.test(bookingId) && token.length >= 32 && token.length <= 128;
   const query = new URLSearchParams({ id: bookingId, token });
   const { data, isLoading } = useSWR(credentialsPresent ? `/api/late-action?${query}` : null, fetcher, { revalidateOnFocus: false, shouldRetryOnError: false });

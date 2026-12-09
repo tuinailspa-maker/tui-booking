@@ -18,15 +18,19 @@ const noStore = { "Cache-Control": "no-store, max-age=0" };
 function parseCredentials(value: unknown) {
   if (!value || typeof value !== "object") return null;
   const input = value as Record<string, unknown>;
-  const id = typeof input.id === "string" ? input.id : "";
-  const token = typeof input.token === "string" ? input.token : "";
+  const id = typeof input.id === "string" ? input.id : typeof input.booking_id === "string" ? input.booking_id : "";
+  const token = typeof input.t === "string" ? input.t : typeof input.token === "string" ? input.token : "";
   if (!BOOKING_ID_PATTERN.test(id) || token.length < 32 || token.length > 128) return null;
   return { id, token };
 }
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
-  const credentials = parseCredentials({ id: url.searchParams.get("id"), token: url.searchParams.get("token") });
+  const credentials = parseCredentials({
+    id: url.searchParams.get("id") ?? url.searchParams.get("booking_id"),
+    t: url.searchParams.get("t"),
+    token: url.searchParams.get("token"),
+  });
   if (!credentials) return NextResponse.json({ valid: false }, { status: 400, headers: noStore });
   try {
     const valid = await isLateActionTokenValid(credentials.id, credentials.token);

@@ -49,7 +49,7 @@ export async function GET(request: Request) {
           try {
             const token = await issueLateActionToken(booking.id);
             if (!token) throw new Error("Could not issue a fresh late-action link for this appointment.");
-            const actionUrl = `${LATE_ACTION_URL}?id=${encodeURIComponent(booking.id)}&token=${encodeURIComponent(token)}`;
+            const actionUrl = `${LATE_ACTION_URL}?id=${encodeURIComponent(booking.id)}&t=${encodeURIComponent(token)}`;
             await sendSms(phone, lateSmsBody(time, actionUrl));
             outcome.sms = true;
           } catch (error) {
