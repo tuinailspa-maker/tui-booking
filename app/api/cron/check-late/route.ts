@@ -49,7 +49,7 @@ export async function GET(request: Request) {
             const token = await issueLateActionToken(booking.id);
             if (!token) throw new Error("Could not issue a fresh late-action link for this appointment.");
             const actionUrl = `${LATE_ACTION_URL}?id=${encodeURIComponent(booking.id)}&token=${encodeURIComponent(token)}`;
-            await sendSms(phone, lateSmsBody(name, time, actionUrl));
+            await sendSms(phone, lateSmsBody(time, actionUrl));
             outcome.sms = true;
           } catch (error) {
             outcome.error = error instanceof TwilioApiError ? error.twilioMessage : error instanceof Error ? error.message : "SMS failed.";
