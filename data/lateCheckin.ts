@@ -274,5 +274,5 @@ export async function telegram<T = unknown>(method: string, payload: Record<stri
 }
 
 export function lateSmsBody(time: string, actionUrl: string) {
-  return `Tui Nail & Spa: Your ${time} appt started 10 mins ago. Choose an option (push +15 mins, cancel, or rebook): ${actionUrl} / Votre RDV de ${time} a debute il y a 10 min. Choisissez (+15 min, annuler ou replanifier) : ${actionUrl}`;
+  return `Tui Nail & Spa: Your ${time} appt started 10m ago. Push +15m, cancel, or rebook: ${actionUrl} / RDV de ${time} debute il y a 10m. +15m, annuler ou replanifier : ${actionUrl}`;
 }
