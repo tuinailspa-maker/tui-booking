@@ -20,6 +20,8 @@ const TEXT: Record<
     doneTitle: string;
     doneText: string;
     missing: string;
+    invalidLink: string;
+    error: string;
   }
 > = {
   en: {
@@ -33,8 +35,10 @@ const TEXT: Record<
     btn: "Confirm",
     sending: "Sending...",
     doneTitle: "Got it!",
-    doneText: "Please continue on the call.",
-    missing: "Please enter both name and phone.",
+    doneText: "Your details are confirmed. Continue on the call so the assistant can check your booking history.",
+    missing: "Please enter your name.",
+    invalidLink: "This verification link is incomplete or expired. Please ask the voice assistant to send a new text.",
+    error: "We couldn’t confirm your details. Please check your connection and try again."
   },
   fr: {
     title: "Nom & Téléphone",
@@ -47,8 +51,10 @@ const TEXT: Record<
     btn: "Confirmer",
     sending: "Envoi...",
     doneTitle: "C'est noté !",
-    doneText: "Vous pouvez continuer l'appel.",
-    missing: "Veuillez entrer le nom et le téléphone.",
+    doneText: "Vos coordonnées sont confirmées. Continuez l’appel afin que l’assistant vérifie votre historique de réservation.",
+    missing: "Veuillez entrer votre nom.",
+    invalidLink: "Ce lien de vérification est incomplet ou expiré. Demandez un nouveau texto à l’assistant vocal.",
+    error: "Impossible de confirmer vos coordonnées. Vérifiez votre connexion et réessayez."
   },
   vi: {
     title: "Tên họ & Số phone",
@@ -61,8 +67,10 @@ const TEXT: Record<
     btn: "Xác nhận",
     sending: "Đang gửi...",
     doneTitle: "Đã nhận!",
-    doneText: "Bạn tiếp tục nói chuyện trên cuộc gọi nhé.",
-    missing: "Vui lòng nhập tên họ và số phone.",
+    doneText: "Thông tin đã được xác nhận. Bạn tiếp tục cuộc gọi để trợ lý kiểm tra lịch sử đặt lịch nhé.",
+    missing: "Vui lòng nhập tên của bạn.",
+    invalidLink: "Liên kết xác minh không đầy đủ hoặc đã hết hạn. Vui lòng yêu cầu trợ lý gửi tin nhắn mới.",
+    error: "Không thể xác nhận thông tin. Vui lòng kiểm tra kết nối và thử lại."
   },
 };
 
@@ -75,17 +83,22 @@ function PopupForm() {
   const callId = params.get("call_id") || "";
   const verificationToken = params.get("verification_token") || "";
   const [name, setName] = useState("");
-  const [phone, setPhone] = useState(() => params.get("caller_phone") || params.get("phone") || "");
+  const [phone] = useState(() => params.get("caller_phone") || params.get("phone") || "");
   const [loading, setLoading] = useState(false);
   const [done, setDone] = useState(false);
   const [err, setErr] = useState("");
 
   const t = TEXT[lang];
+  const hasValidLink = Boolean(callId && verificationToken && phone);
 
-  async function onSubmit(e: React.FormEvent) {
+  async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setErr("");
-    if (!name.trim() || !phone.trim()) {
+    if (!hasValidLink) {
+      setErr(t.invalidLink);
+      return;
+    }
+    if (!name.trim()) {
       setErr(t.missing);
       return;
     }
@@ -102,20 +115,18 @@ function PopupForm() {
           verification_token: verificationToken,
         }),
       });
-      const data = await res.json();
-      if (!res.ok || !data?.ok) {
-        throw new Error(data?.error || "Error");
-      }
+      const data = await res.json().catch(() => null) as { ok?: boolean } | null;
+      if (!res.ok || !data?.ok) throw new Error("verification_failed");
       setDone(true);
-    } catch (error) {
-      setErr(error instanceof Error ? error.message : "Error");
+    } catch {
+      setErr(t.error);
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <div className="min-h-dvh bg-slate-900/75 flex items-center justify-center p-4">
+    <div lang={lang} className="min-h-dvh bg-slate-900/75 flex items-center justify-center p-4">
       <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl space-y-4">
         <div className="flex items-center justify-between">
           <span className="text-xs font-semibold text-slate-500">Tui Nail &amp; Spa</span>
@@ -136,12 +147,16 @@ function PopupForm() {
         </div>
 
         {done ? (
-          <div className="rounded-xl bg-emerald-50 p-4 text-center space-y-1">
+          <div className="rounded-xl bg-emerald-50 p-4 text-center space-y-1" role="status" aria-live="polite">
             <div className="text-base font-bold text-emerald-900">{t.doneTitle}</div>
             <div className="text-sm text-emerald-800">{t.doneText}</div>
             <div className="text-xs text-emerald-700 pt-1">
               {name} · {phone}
             </div>
+          </div>
+        ) : !hasValidLink ? (
+          <div className="rounded-xl bg-red-50 p-4 text-sm text-red-800" role="alert">
+            {t.invalidLink}
           </div>
         ) : (
           <form onSubmit={onSubmit} className="space-y-3">
@@ -158,9 +173,14 @@ function PopupForm() {
                 id="verification-name"
                 type="text"
                 autoFocus
+                autoComplete="name"
+                required
+                minLength={2}
+                maxLength={120}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={t.namePlaceholder}
+                aria-invalid={Boolean(err)}
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
               />
             </div>
@@ -172,12 +192,14 @@ function PopupForm() {
               <input
                 id="verification-phone"
                 type="tel"
+                autoComplete="tel"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                readOnly
+                aria-describedby="verification-phone-help"
                 placeholder={t.phonePlaceholder}
-                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                className="w-full rounded-xl border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-900"
               />
-              <p className="mt-1 text-xs text-slate-500">{t.phoneHelp}</p>
+              <p id="verification-phone-help" className="mt-1 text-xs text-slate-500">{t.phoneHelp}</p>
             </div>
 
             {err && <p className="text-xs text-red-600" role="alert">{err}</p>}
