@@ -258,10 +258,6 @@ export async function telegram<T = unknown>(method: string, payload: Record<stri
   return data.result as T;
 }
 
-export function lateSmsBody(name: string, time: string, actionUrl: string) {
-  const first = name.split(/\s+/)[0];
-  return [
-    `Hi ${first}, this is Tui Nail Spa. Your appointment was at ${time} and we haven't seen you yet. Choose an option: move it 15 minutes, cancel, or book another time: ${actionUrl}`,
-    `Bonjour ${first}, ici Tui Nail Spa. Votre rendez-vous était à ${time} et nous ne vous avons pas encore vu(e). Choisissez une option : le décaler de 15 minutes, l'annuler ou reprendre rendez-vous : ${actionUrl}`,
-  ].join("\n\n");
+export function lateSmsBody(time: string, actionUrl: string) {
+  return `Tui Nail & Spa: Your ${time} appt started 10 mins ago. Choose an option (push +15 mins, cancel, or rebook): ${actionUrl} / Votre RDV de ${time} a debute il y a 10 min. Choisissez (+15 min, annuler ou replanifier) : ${actionUrl}`;
 }
