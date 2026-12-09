@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { isVerifiedAdmin, verifyAdminSession } from "@/data/teamAccess";
+import { checkedInAtByBookingId, executeOwnerCheckIn } from "@/data/ownerCheckin";
 import { SQUARE_API_VERSION } from "@/data/squareConfig";
 import { bumpSquareSyncVersion } from "@/data/squareSync";
 import { getStaffRoster, isStaffFree } from "@/data/squareStaff";
@@ -293,6 +294,7 @@ export async function GET(request: Request) {
       customers.push(...batch);
     }
     const customerById = new Map(customers);
+    const checkedInAtById = await checkedInAtByBookingId(squareBookings.map((booking) => booking.id));
 
     const variationIndex = await extendVariationIndex(await loadVariationIndex(), segmentVariationIds(squareBookings));
     const resolvedSelections = new Map(squareBookings.map((booking) => [booking.id, resolveBookingSelection(booking, variationIndex)]));
@@ -381,6 +383,7 @@ export async function GET(request: Request) {
         guestIndex: Number(groupMarker?.[2] ?? 1),
         status: booking.seller_note?.match(/\[TUI_STATUS:(BOOKED|CHECKED_IN|IN_SERVICE|CHECKED_OUT)\]/)?.[1] ?? (booking.seller_note?.includes("[TUI_WALK_IN]") ? "WALK_IN_WAITING" : booking.seller_note?.includes("[TUI_CHECKED_IN:") || booking.seller_note?.includes("[TUI_CHECKED_IN]") ? "CHECKED_IN" : booking.status ?? "UNKNOWN"),
         arrivalAt: booking.seller_note?.match(/\[TUI_CHECKED_IN:(\d{4}-\d{2}-\d{2}T[^\]]+)\]/)?.[1] ?? null,
+        checkedInAt: checkedInAtById.get(booking.id) ?? booking.seller_note?.match(/\[TUI_CHECKED_IN:(\d{4}-\d{2}-\d{2}T[^\]]+)\]/)?.[1] ?? null,
         queueAt: booking.seller_note?.match(/\[TUI_QUEUE_AT:(\d{4}-\d{2}-\d{2}T[^\]]+)\]/)?.[1] ?? null,
         startAt: booking.start_at ?? "",
         otherDateFrom: booking.seller_note?.match(/\[TUI_OTHER_DATE:(\d{4}-\d{2}-\d{2}T[^\]]+)\]/)?.[1] ?? null,
@@ -420,6 +423,7 @@ export async function GET(request: Request) {
         squarePayment: squareCheckout?.payment ?? null,
         status: squareCheckout ? "CHECKED_OUT" : guests.every((guest) => guest.status === guests[0].status) ? guests[0].status : "MIXED",
         arrivalAt: guests.map((guest) => guest.arrivalAt).find((value) => value) ?? null,
+        checkedInAt: guests.every((guest) => guest.checkedInAt) ? guests.map((guest) => guest.checkedInAt!).sort()[0] : null,
         startAt: guests[0].startAt,
         otherDateFrom: guests.map((guest) => guest.otherDateFrom).find((value) => value) ?? null,
         customerName: guests[0].customerName,
@@ -608,6 +612,33 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ success: true, squareBookingId: result.booking.id, version: result.booking.version }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unable to update appointment.";
+    return NextResponse.json({ error: message }, { status: 502, headers: { "Cache-Control": "no-store" } });
+  }
+}
+
+export async function POST(request: Request) {
+  const session = await verifyAdminSession(request);
+  if (!session) {
+    return NextResponse.json({ error: "Admin authentication required." }, { status: 401, headers: { "Cache-Control": "no-store" } });
+  }
+  if (session.role !== "owner") {
+    return NextResponse.json({ error: "Owner access is required to check in appointments." }, { status: 403, headers: { "Cache-Control": "no-store" } });
+  }
+
+  const body = await request.json().catch(() => null);
+  const bookingIds = Array.isArray(body?.bookingIds) ? body.bookingIds : typeof body?.bookingId === "string" ? [body.bookingId] : [];
+  if (bookingIds.length < 1 || bookingIds.length > 10 || bookingIds.some((id: unknown) => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(id))) {
+    return NextResponse.json({ error: "Choose one or more valid appointments." }, { status: 400, headers: { "Cache-Control": "no-store" } });
+  }
+
+  try {
+    const results = [];
+    for (const bookingId of Array.from(new Set(bookingIds as string[]))) {
+      results.push(await executeOwnerCheckIn(bookingId));
+    }
+    return NextResponse.json({ success: true, checkIns: results }, { headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Unable to check in appointment.";
     return NextResponse.json({ error: message }, { status: 502, headers: { "Cache-Control": "no-store" } });
   }
 }

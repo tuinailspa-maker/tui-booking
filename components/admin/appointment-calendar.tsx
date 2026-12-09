@@ -1,7 +1,7 @@
 "use client";
 
 import type { CSSProperties } from "react";
-import { useEffect, useMemo, useRef } from "react";
+import { Fragment, useEffect, useMemo, useRef } from "react";
 import { serviceById } from "@/data/serviceTree";
 import { getClosingTimeForDate } from "@/data/staffSchedule";
 import type { StaffShiftWindow, StaffShiftsMap } from "@/data/adminShifts";
@@ -22,6 +22,8 @@ export type CalendarBooking = {
   status: string;
   startAt: string;
   arrivalAt?: string | null;
+  checkedInAt?: string | null;
+  squareBookingIds?: string[];
   queueAt?: string | null;
   otherDateFrom?: string | null;
   customerName: string;
@@ -58,6 +60,9 @@ type AppointmentCalendarProps = {
   canManageColumns?: boolean;
   canCreateBookings?: boolean;
   showArrivalTimes?: boolean;
+  canOwnerCheckIn?: boolean;
+  onOwnerCheckIn?: (booking: CalendarBooking) => void;
+  checkInBusyId?: string | null;
   hiddenColumns?: Set<string>;
 };
 
@@ -242,6 +247,16 @@ function calendarItems(booking: CalendarBooking): CalendarItem[] {
   }));
 }
 
+function checkInTimeLabel(value?: string | null) {
+  if (!value || !Number.isFinite(Date.parse(value))) return "";
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Toronto",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).format(new Date(value));
+}
+
 function bookingTimeSummary(booking: CalendarBooking, showArrivalTimes: boolean) {
   const arrivalAt = booking.arrivalAt || booking.queueAt;
   if (showArrivalTimes && arrivalAt) return timeLabel(localMinutes(arrivalAt));
@@ -310,6 +325,9 @@ export function AppointmentCalendar({
   canManageColumns = false,
   canCreateBookings = false,
   showArrivalTimes = false,
+  canOwnerCheckIn = false,
+  onOwnerCheckIn,
+  checkInBusyId = null,
   hiddenColumns = NO_HIDDEN_COLUMNS,
 }: AppointmentCalendarProps) {
   const ALL_COLUMNS = Array.from(new Set(staffNames.filter((name) => name && name !== "Walk-in")));
@@ -381,9 +399,11 @@ export function AppointmentCalendar({
             booking.technicians[0] ??
             "Option 1";
           const techStyle = getPastelStyle(leadTech);
+          const checkedIn = Boolean(booking.checkedInAt) || ["CHECKED_IN", "IN_SERVICE", "CHECKED_OUT"].includes(booking.status);
+          const checkedInTime = checkInTimeLabel(booking.checkedInAt);
+          const canCheckIn = canOwnerCheckIn && Boolean(onOwnerCheckIn) && Boolean(booking.squareBookingIds?.length) && !checkedIn && !booking.status.startsWith("WALK_IN");
           return (
-            <button
-              type="button"
+            <article
               className={`admin-list-booking ${status.className}`}
               key={booking.id}
               style={{
@@ -391,30 +411,47 @@ export function AppointmentCalendar({
                 borderLeft: `4px solid ${techStyle.apptBorder}`,
                 color: techStyle.apptText,
               }}
-              onClick={() => onSelectBooking(booking)}
             >
-              <strong>{bookingTimeSummary(booking, showArrivalTimes)}</strong>
-              <span>
-                <b>{booking.customerName || "Walk-in guest"}</b>
-                {booking.otherDateFrom && (
-                  <i className="admin-flag-other-date" title={OTHER_DATE_TITLE}>
-                    Different appointment date · {otherDateLabel(booking.otherDateFrom, true)}
-                  </i>
-                )}
-                <small>
-                  {booking.phone ? `${booking.phone} · ` : ""}
-                  {booking.technicians.filter((name) => name !== "Unassigned").join(", ") ||
-                    "Unassigned"}{" "}
-                  · {serviceSummary(booking)}
-                </small>
-              </span>
-              <em>
-                {status.label}
-                {booking.estimatedSubtotal !== undefined
-                  ? ` · $${booking.estimatedSubtotal.toFixed(2)}`
-                  : ""}
-              </em>
-            </button>
+              <button
+                type="button"
+                className="admin-list-booking-main"
+                aria-label={`Open appointment for ${booking.customerName || "Walk-in guest"}`}
+                onClick={() => onSelectBooking(booking)}
+              >
+                <strong>{bookingTimeSummary(booking, showArrivalTimes)}</strong>
+                <span>
+                  <b>{booking.customerName || "Walk-in guest"}</b>
+                  {booking.otherDateFrom && (
+                    <i className="admin-flag-other-date" title={OTHER_DATE_TITLE}>
+                      Different appointment date · {otherDateLabel(booking.otherDateFrom, true)}
+                    </i>
+                  )}
+                  <small>
+                    {booking.phone ? `${booking.phone} · ` : ""}
+                    {booking.technicians.filter((name) => name !== "Unassigned").join(", ") ||
+                      "Unassigned"}{" "}
+                    · {serviceSummary(booking)}
+                  </small>
+                  {checkedIn && <small className="admin-list-checkin-status" role="status">✅ Checked in{checkedInTime ? ` · ${checkedInTime}` : ""}</small>}
+                </span>
+                <em>
+                  {status.label}
+                  {booking.estimatedSubtotal !== undefined
+                    ? ` · $${booking.estimatedSubtotal.toFixed(2)}`
+                    : ""}
+                </em>
+              </button>
+              {canCheckIn && (
+                <button
+                  type="button"
+                  className="admin-list-checkin-button admin-primary-button"
+                  disabled={checkInBusyId === booking.id}
+                  onClick={() => onOwnerCheckIn?.(booking)}
+                >
+                  {checkInBusyId === booking.id ? "Checking in…" : "✅ Check-in"}
+                </button>
+              )}
+            </article>
           );
         })}
       </div>
@@ -573,49 +610,68 @@ export function AppointmentCalendar({
                         Math.max(34, (duration / 30) * HALF_HOUR_HEIGHT - 3)
                       );
                       const status = statusInfo(booking, checkedOut[booking.id] === true);
+                      const checkedIn = Boolean(booking.checkedInAt) || ["CHECKED_IN", "IN_SERVICE", "CHECKED_OUT"].includes(booking.status);
+                      const checkedInTime = checkInTimeLabel(booking.checkedInAt);
+                      const canCheckIn = canOwnerCheckIn && Boolean(onOwnerCheckIn) && Boolean(booking.squareBookingIds?.length) && !checkedIn && !booking.status.startsWith("WALK_IN");
                       const { lane, lanes: laneCount } = lanes.get(item.key) ?? {
                         lane: 0,
                         lanes: 1,
                       };
+                      const left = `calc(${(lane / laneCount) * 100}% + 4px)`;
+                      const width = `calc(${100 / laneCount}% - 8px)`;
                       return (
-                        <button
-                          type="button"
-                          key={item.key}
-                          className={`admin-calendar-card ${status.className}`}
-                          style={{
-                            top: `${top}px`,
-                            height: `${height}px`,
-                            left: `calc(${(lane / laneCount) * 100}% + 4px)`,
-                            width: `calc(${100 / laneCount}% - 8px)`,
-                            backgroundColor: techStyle.apptBg,
-                            borderLeft: `4px solid ${techStyle.apptBorder}`,
-                            color: techStyle.apptText,
-                          }}
-                          onClick={() => onSelectBooking(booking)}
-                        >
-                          <strong>
-                            {timeLabel(start)} – {timeLabel(start + duration)}
-                          </strong>
-                          <b>{booking.customerName || "Walk-in guest"}</b>
-                          {booking.otherDateFrom && (
-                            <i className="admin-flag-other-date" title={OTHER_DATE_TITLE}>
-                              Different date · {otherDateLabel(booking.otherDateFrom, false)}
-                            </i>
+                        <Fragment key={item.key}>
+                          <button
+                            type="button"
+                            className={`admin-calendar-card ${status.className}${canCheckIn ? " has-checkin-action" : ""}`}
+                            style={{
+                              top: `${top}px`,
+                              height: `${height}px`,
+                              left,
+                              width,
+                              backgroundColor: techStyle.apptBg,
+                              borderLeft: `4px solid ${techStyle.apptBorder}`,
+                              color: techStyle.apptText,
+                            }}
+                            onClick={() => onSelectBooking(booking)}
+                          >
+                            <strong>
+                              {timeLabel(start)} – {timeLabel(start + duration)}
+                            </strong>
+                            <b>{booking.customerName || "Walk-in guest"}</b>
+                            {booking.otherDateFrom && (
+                              <i className="admin-flag-other-date" title={OTHER_DATE_TITLE}>
+                                Different date · {otherDateLabel(booking.otherDateFrom, false)}
+                              </i>
+                            )}
+                            <small>{item.serviceLabel || serviceSummary(booking)}</small>
+                            <small>
+                              {[
+                                booking.phone,
+                                item.technician !== "Unassigned" ? item.technician : "Unassigned",
+                                booking.estimatedSubtotal !== undefined
+                                  ? `$${booking.estimatedSubtotal.toFixed(2)}`
+                                  : "",
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </small>
+                            <span>{checkedIn && checkedInTime ? `✅ Checked in · ${checkedInTime}` : status.label}</span>
+                          </button>
+                          {canCheckIn && (
+                            <button
+                              type="button"
+                              className="admin-calendar-checkin-button"
+                              aria-label={`Check in ${booking.customerName || "guest"}`}
+                              title="Check in guest"
+                              disabled={checkInBusyId === booking.id}
+                              style={{ top: `${top + height - 15}px`, left, width, height: "14px" }}
+                              onClick={() => onOwnerCheckIn?.(booking)}
+                            >
+                              {checkInBusyId === booking.id ? "Checking in…" : "✅ Check-in"}
+                            </button>
                           )}
-                          <small>{item.serviceLabel || serviceSummary(booking)}</small>
-                          <small>
-                            {[
-                              booking.phone,
-                              item.technician !== "Unassigned" ? item.technician : "Unassigned",
-                              booking.estimatedSubtotal !== undefined
-                                ? `$${booking.estimatedSubtotal.toFixed(2)}`
-                                : "",
-                            ]
-                              .filter(Boolean)
-                              .join(" · ")}
-                          </small>
-                          <span>{status.label}</span>
-                        </button>
+                        </Fragment>
                       );
                     })}
                   </div>

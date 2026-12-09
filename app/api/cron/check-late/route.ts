@@ -18,6 +18,7 @@ import {
   torontoTime,
 } from "@/data/lateCheckin";
 import { BOOKING_URL, issueLateActionToken, LATE_ACTION_URL } from "@/data/lateActions";
+import { OWNER_CHECKIN_CALLBACK_PREFIX } from "@/data/ownerCheckin";
 
 export const maxDuration = 60;
 
@@ -77,6 +78,7 @@ export async function GET(request: Request) {
                 { text: "❌ Hủy lịch trên Square", callback_data: `${CANCEL_CALLBACK_PREFIX}${booking.id}` },
                 { text: "⏰ Dời hẹn +15 phút", callback_data: `${PUSH_15_CALLBACK_PREFIX}${booking.id}` },
               ],
+              [{ text: "✅ Check-in", callback_data: `${OWNER_CHECKIN_CALLBACK_PREFIX}${booking.id}` }],
               [{ text: "📅 Đặt lịch mới / Book again", url: BOOKING_URL }],
             ] },
           });

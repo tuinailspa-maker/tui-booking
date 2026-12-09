@@ -5,7 +5,7 @@ import { clearPrintReturnHash, isPrintReturn } from "@/lib/print-return";
 import Link from "next/link";
 import useSWR, { useSWRConfig } from "swr";
 import { useSquareSync } from "@/hooks/use-square-sync";
-import { AppointmentCalendar, type CalendarBookingSegment } from "./appointment-calendar";
+import { AppointmentCalendar, type CalendarBooking, type CalendarBookingSegment } from "./appointment-calendar";
 import { buildWeeklyShiftsForDate, type StaffShiftsMap } from "@/data/adminShifts";
 import { AppointmentDrawer, type AppointmentStatus } from "./appointment-drawer";
 import { EndOfDayReport, REPORTS_CACHE_PREFIX } from "./end-of-day-report";
@@ -27,6 +27,7 @@ type AdminBooking = {
   status: string;
   startAt: string;
   arrivalAt?: string | null;
+  checkedInAt?: string | null;
   queueAt?: string | null;
   otherDateFrom?: string | null;
   customerName: string;
@@ -191,6 +192,8 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
   const [serviceOverrides, setServiceOverrides] = useState<Record<string, { serviceIds: string[][]; addOns: Record<string, ServiceAddOnKey>[] }>>({});
   const [walkIns, setWalkIns] = useState<AdminBooking[]>([]);
   const [assignmentBusy, setAssignmentBusy] = useState<string | null>(null);
+  const [checkInBusyId, setCheckInBusyId] = useState<string | null>(null);
+  const [checkInError, setCheckInError] = useState("");
   const [assignmentError, setAssignmentError] = useState("");
   const [squareMergeStatus, setSquareMergeStatus] = useState<{ bookingId: string; orderId: string; locationId: string } | null>(null);
   const [editor, setEditor] = useState<{ booking: AdminBooking | null; walkIn: boolean } | null>(null);
@@ -408,6 +411,35 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
     }
   }
 
+  async function checkInOwnerBooking(booking: CalendarBooking) {
+    const bookingIds = booking.squareBookingIds ?? [];
+    if (!isOwner || date !== initialDate || !bookingIds.length || checkInBusyId) return;
+    const appointmentTime = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Toronto",
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    }).format(new Date(booking.startAt));
+    if (!window.confirm(`Check in ${booking.customerName || "this guest"} for ${appointmentTime}?`)) return;
+
+    setCheckInBusyId(booking.id);
+    setCheckInError("");
+    try {
+      const response = await fetch("/api/admin/bookings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bookingIds }),
+      });
+      const result = await response.json().catch(() => ({})) as { error?: string };
+      if (!response.ok) throw new Error(result.error || "Unable to check in this appointment.");
+    } catch (error) {
+      setCheckInError(error instanceof Error ? error.message : "Unable to check in this appointment.");
+    } finally {
+      setCheckInBusyId(null);
+      void bookings.mutate();
+    }
+  }
+
   async function updateBookingTechnician(booking: AdminBooking, technician: string) {
     if (booking.squareBookingIds.length === 0) {
       setWalkIns((current) => current.map((item) => item.id === booking.id ? { ...item, technicians: [technician] } : item));
@@ -559,6 +591,7 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
           ? <p className="admin-sync-note" role="status">{daySyncResult.message}</p>
           : <div className="admin-alert" role="alert"><strong>Couldn&apos;t sync this day from Square.</strong><span>{daySyncResult.message}</span><button type="button" onClick={() => void syncSquareDay()}>Try again</button></div>)}
         {assignmentError && <div className="admin-alert" role="alert"><strong>Couldn&apos;t update appointment.</strong><span>{assignmentError}</span></div>}
+        {checkInError && <div className="admin-alert" role="alert"><strong>Couldn&apos;t check in guest.</strong><span>{checkInError}</span></div>}
         {activeTab === "summary" ? <>
           <div className="admin-summary-intro"><div><h2>End-of-day snapshot</h2><p>{dateLabel}</p></div><span className="admin-summary-live">Square · Live</span></div>
           <section className="admin-metrics admin-summary-metrics" aria-label="Daily overview">
@@ -589,6 +622,9 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
               canManageColumns={isOwner}
               canCreateBookings={isOwner}
               showArrivalTimes={activeTab === "queue"}
+              canOwnerCheckIn={isOwner && date === initialDate}
+              onOwnerCheckIn={(booking) => void checkInOwnerBooking(booking)}
+              checkInBusyId={checkInBusyId}
               hiddenColumns={hiddenColumns}
               onSelectBooking={(booking) => openAppointmentEditor(booking as AdminBooking)}
             />

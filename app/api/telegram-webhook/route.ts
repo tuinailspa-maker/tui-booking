@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { CANCEL_CALLBACK_PREFIX, PUSH_15_CALLBACK_PREFIX, telegram } from "@/data/lateCheckin";
 import { claimLateAction, executeLateAction, finishLateAction, notifyOwnerLateAction, releaseLateAction, type LateAction } from "@/data/lateActions";
+import { executeOwnerCheckIn, OWNER_CHECKIN_CALLBACK_PREFIX } from "@/data/ownerCheckin";
 
 type CallbackQuery = {
   id: string;
@@ -33,18 +34,37 @@ export async function POST(request: Request) {
     return ok();
   }
 
+  const isCheckIn = callback.data?.startsWith(OWNER_CHECKIN_CALLBACK_PREFIX) ?? false;
   const action: LateAction | null = callback.data?.startsWith(CANCEL_CALLBACK_PREFIX)
     ? "cancel"
     : callback.data?.startsWith(PUSH_15_CALLBACK_PREFIX) ? "push15" : null;
-  const prefix = action === "cancel" ? CANCEL_CALLBACK_PREFIX : PUSH_15_CALLBACK_PREFIX;
-  const bookingId = action ? callback.data!.slice(prefix.length) : "";
-  if (!action || !/^[A-Za-z0-9_-]{1,64}$/.test(bookingId) || !callback.message) {
+  const prefix = isCheckIn
+    ? OWNER_CHECKIN_CALLBACK_PREFIX
+    : action === "cancel" ? CANCEL_CALLBACK_PREFIX : PUSH_15_CALLBACK_PREFIX;
+  const bookingId = action || isCheckIn ? callback.data!.slice(prefix.length) : "";
+  if ((!action && !isCheckIn) || !/^[A-Za-z0-9_-]{1,64}$/.test(bookingId) || !callback.message) {
     await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "Unknown action." }).catch(() => undefined);
     return ok();
   }
 
   const originalText = callback.message.text ?? "";
   try {
+    if (isCheckIn) {
+      const result = await executeOwnerCheckIn(bookingId);
+      const status = `✅ Đã Check-in cho ${result.customerName}`;
+      await telegram("editMessageText", {
+        chat_id: chatId,
+        message_id: callback.message.message_id,
+        text: `${originalText}\n\n${status}`,
+        reply_markup: { inline_keyboard: [[{ text: "📅 Đặt lịch mới / Book again", url: "https://book.tuinailspa.ca" }]] },
+      }).catch((error) => console.error("Telegram check-in message update failed:", error instanceof Error ? error.message : error));
+      await telegram("answerCallbackQuery", {
+        callback_query_id: callback.id,
+        text: result.alreadyCheckedIn ? "Already checked in" : "Checked in",
+      }).catch(() => undefined);
+      return ok();
+    }
+    if (!action) return ok();
     if (!(await claimLateAction(bookingId, action))) {
       await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: "This appointment action was already completed or is in progress.", show_alert: true }).catch(() => undefined);
       return ok();
