@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { findVerifiedRetellCallContact } from "@/data/retellCallContacts";
-import { errorResponse, retellAuthError, findOrCreateSquareCustomer, findSquareCustomerByPhone, findService, getEligibleTeamMembers, getLiveService, isRepairTimeAllowed, matchTeamById, normalizeNorthAmericanPhone, parseRetellJson, parseStartAt, readCallId, readCategory, readLanguage, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
+import { errorResponse, retellAuthError, findOrCreateSquareCustomer, findSquareCustomerByPhone, findService, getEligibleTeamMembers, getLiveService, getLiveServiceAddOn, isRepairTimeAllowed, matchTeamById, normalizeNorthAmericanPhone, parseRetellJson, parseServiceAddOn, parseStartAt, readCallId, readCategory, readCustomerName, readLanguage, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
 
-type SquareAvailability = { start_at?: string; appointment_segments?: { team_member_id?: string; duration_minutes?: number }[] };
+type SquareAvailability = { start_at?: string; appointment_segments?: { service_variation_id?: string; team_member_id?: string; duration_minutes?: number }[] };
 type SquareBooking = { id: string; version?: number; start_at?: string; status?: string; appointment_segments?: { duration_minutes?: number; team_member_id?: string; service_variation_id?: string }[] };
 
 export async function POST(request: Request) {
@@ -19,7 +19,7 @@ export async function POST(request: Request) {
       throw new RetellApiError('create_and_cancel requires a unique call_id beginning with "qa-prod-".', 400);
     }
     const verifiedContact = callId ? await findVerifiedRetellCallContact(callId) : null;
-    const customerNameInput = verifiedContact?.customerName ?? readText(body.customer_name, "customer_name", 120, testMode);
+    const customerNameInput = verifiedContact?.customerName ?? readCustomerName(body.customer_name)!;
     const rawCustomerPhone = verifiedContact?.customerPhone ?? readText(body.customer_phone, "customer_phone", 50, testMode);
     if (!rawCustomerPhone) throw new RetellApiError("customer_phone is required.", 400);
     const customerPhone = normalizeNorthAmericanPhone(rawCustomerPhone);
@@ -30,6 +30,8 @@ export async function POST(request: Request) {
     const notes = readText(body.notes, "notes", 500, false) ?? undefined;
     const service = findService(category, serviceName);
     const liveService = await getLiveService(service);
+    const addOn = parseServiceAddOn(service, body.add_on_key);
+    const liveAddOn = addOn ? await getLiveServiceAddOn(service, addOn) : null;
     if (category === "repair" && !isRepairTimeAllowed(startAt, liveService.durationMinutes)) {
       throw new RetellApiError("Nail repair appointments must start at or after 12:00 PM and finish by 6:00 PM America/Toronto time.", 400);
     }
@@ -51,12 +53,17 @@ export async function POST(request: Request) {
       body: JSON.stringify({ query: { filter: {
         start_at_range: { start_at: startAt.toISOString(), end_at: windowEnd },
         location_id: locationId,
-        segment_filters: [{ service_variation_id: liveService.variationId, team_member_id_filter: { any: candidates.map((member) => member.id) } }],
+        segment_filters: [
+          { service_variation_id: liveService.variationId, team_member_id_filter: { any: candidates.map((member) => member.id) } },
+          ...(liveAddOn ? [{ service_variation_id: liveAddOn.variationId, team_member_id_filter: { any: candidates.map((member) => member.id) } }] : []),
+        ],
       } } }),
     });
     const exactSlot = (availability.availabilities ?? []).find((slot) => slot.start_at && Math.abs(Date.parse(slot.start_at) - startAt.getTime()) < 60_000);
-    const teamMemberId = exactSlot?.appointment_segments?.find((segment) => segment.team_member_id && candidates.some((member) => member.id === segment.team_member_id))?.team_member_id;
-    if (!teamMemberId) throw new RetellApiError("The selected appointment time is no longer available for an eligible technician. Please check availability again.", 409);
+    const baseSegment = exactSlot?.appointment_segments?.find((segment) => segment.service_variation_id === liveService.variationId && segment.team_member_id && candidates.some((member) => member.id === segment.team_member_id));
+    const teamMemberId = baseSegment?.team_member_id;
+    const addOnSegment = liveAddOn ? exactSlot?.appointment_segments?.find((segment) => segment.service_variation_id === liveAddOn.variationId && segment.team_member_id === teamMemberId) : undefined;
+    if (!teamMemberId || (liveAddOn && !addOnSegment)) throw new RetellApiError("The selected appointment time is no longer available for an eligible technician. Please check availability again.", 409);
     const assignedTechnician = candidates.find((member) => member.id === teamMemberId)!;
     if (category === "repair" && assignedTechnician.name === "Jenny") throw new RetellApiError("Jenny cannot be assigned to nail repair appointments.", 400);
     if (category === "wax" && !getEligibleTeamMembers(category, service).some((member) => member.id === teamMemberId)) {
@@ -67,11 +74,11 @@ export async function POST(request: Request) {
     if (testMode && !existingCustomer) {
       throw new RetellApiError("No existing Square customer was found; test mode will not create a customer profile.", 409);
     }
-    const customerName = customerNameInput ?? ([existingCustomer?.given_name, existingCustomer?.family_name].filter(Boolean).join(" ") || "Square customer");
+    const customerName = customerNameInput;
     const customer = existingCustomer ?? await findOrCreateSquareCustomer(customerName, customerPhone, notes);
     const bookingIdempotencyKey = testMode
-      ? createHash("sha256").update(`retell-booking-test:${callId}`).digest("hex")
-      : createHash("sha256").update(["retell-booking", customerPhone, startAt.toISOString(), liveService.variationId, teamMemberId].join(":")).digest("hex");
+      ? createHash("sha256").update(`retell-booking-test:${callId}:${addOn?.key ?? "none"}`).digest("hex")
+      : createHash("sha256").update(["retell-booking", customerPhone, startAt.toISOString(), liveService.variationId, teamMemberId, addOn?.key ?? "none"].join(":")).digest("hex");
     const booking = await squareRequest<{ booking: SquareBooking }>("/bookings", {
       method: "POST",
       body: JSON.stringify({
@@ -81,12 +88,20 @@ export async function POST(request: Request) {
           start_at: startAt.toISOString(),
           customer_id: customer.id,
           customer_note: notes ? `${notes} [language:${language}]`.slice(0, 500) : `language:${language}`,
-          appointment_segments: [{
-            duration_minutes: liveService.durationMinutes,
-            service_variation_id: liveService.variationId,
-            service_variation_version: liveService.version,
-            team_member_id: teamMemberId,
-          }],
+          appointment_segments: [
+            {
+              duration_minutes: liveService.durationMinutes,
+              service_variation_id: liveService.variationId,
+              service_variation_version: liveService.version,
+              team_member_id: teamMemberId,
+            },
+            ...(liveAddOn ? [{
+              duration_minutes: liveAddOn.durationMinutes,
+              service_variation_id: liveAddOn.variationId,
+              service_variation_version: liveAddOn.version,
+              team_member_id: teamMemberId,
+            }] : []),
+          ],
         },
       }),
     });
@@ -127,7 +142,7 @@ export async function POST(request: Request) {
 
     return Response.json({ ok: true, booking_id: confirmed.id, summary: {
       customer_name: customerName,
-      service: service.nameEn,
+      service: addOn ? `${service.nameEn} + ${addOn.nameEn}` : service.nameEn,
       start_at: confirmed.start_at ?? startAt.toISOString(),
       technician: assignedTechnician.name,
       status: confirmed.status ?? "ACCEPTED",

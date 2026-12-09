@@ -1,5 +1,5 @@
 import { getPendingRetellCallContact, saveVerifiedRetellCallContact } from "@/data/retellCallContacts";
-import { errorResponse, findOrCreateSquareCustomer, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readLanguage, readText, requireSquareLocation, retellAuthError } from "@/lib/retell-nail";
+import { errorResponse, findOrCreateSquareCustomer, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readCustomerName, readLanguage, readText, requireSquareLocation, retellAuthError } from "@/lib/retell-nail";
 
 export async function POST(request: Request) {
   const authError = await retellAuthError(request);
@@ -7,7 +7,7 @@ export async function POST(request: Request) {
   try {
     const body = await parseRetellJson(request);
     const callId = readCallId(body.call_id)!;
-    const customerName = readText(body.customer_name, "customer_name", 120)!;
+    const customerName = readCustomerName(body.customer_name)!;
     const customerPhone = normalizeNorthAmericanPhone(readText(body.customer_phone, "customer_phone", 50)!);
     const language = readLanguage(body.language);
 

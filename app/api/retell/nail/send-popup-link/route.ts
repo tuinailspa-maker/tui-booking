@@ -57,7 +57,7 @@ export async function POST(request: Request) {
 
     const link = new URL("https://book.tuinailspa.ca/verify-caller");
     link.searchParams.set("call_id", callId);
-    link.searchParams.set("phone", callerPhone);
+    link.searchParams.set("caller_phone", callerPhone);
     link.searchParams.set("lang", language);
     link.searchParams.set("verification_token", verificationToken);
     const message = await sendSms(callerPhone, smsCopy[language](link.toString()));
