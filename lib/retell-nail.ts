@@ -367,29 +367,43 @@ function firstNonEmpty(values: unknown[]) {
 }
 
 export function normalizeRetellPayload(body: Record<string, unknown>): Record<string, unknown> {
-  const args = asRecord(body.args);
   const call = asRecord(body.call);
-  const callId = args.call_id ?? body.call_id ?? call.call_id;
+  const callArgs = asRecord(call.args);
+  const args = { ...callArgs, ...asRecord(body.args) };
   const sources = [args, body, call];
-  const phone = firstNonEmpty(sources.flatMap((source) => [
+  const callId = firstNonEmpty([args.call_id, body.call_id, call.call_id]);
+  const rawCustomerPhone = firstNonEmpty(sources.flatMap((source) => [
     source.customer_phone,
-    source.caller_phone,
     source.phone,
+    source.phone_number,
+    source.user_number,
+    source.from_number,
+    source.caller_phone,
+  ]));
+  const rawCallerPhone = firstNonEmpty(sources.flatMap((source) => [
+    source.caller_phone,
+    source.customer_phone,
+    source.phone,
+    source.phone_number,
     source.user_number,
     source.from_number,
   ]));
-  const callerName = firstNonEmpty(sources.flatMap((source) => [source.customer_name, source.caller_name, source.name]));
-  const language = firstNonEmpty([args.lang, args.language, body.lang, body.language]);
+  const customerPhone = rawCustomerPhone === undefined ? undefined : normalizeNorthAmericanPhone(rawCustomerPhone);
+  const callerPhone = rawCallerPhone === undefined ? undefined : normalizeNorthAmericanPhone(rawCallerPhone);
+  const customerName = firstNonEmpty(sources.flatMap((source) => [source.customer_name, source.caller_name, source.name]));
+  const callerName = firstNonEmpty(sources.flatMap((source) => [source.caller_name, source.customer_name, source.name]));
+  const language = readLanguage(firstNonEmpty([args.lang, args.language, body.lang, body.language, call.lang, call.language]));
 
   return {
     ...body,
     ...args,
     call_id: callId,
-    customer_phone: args.customer_phone ?? body.customer_phone ?? phone,
-    caller_phone: args.caller_phone ?? body.caller_phone ?? phone,
-    customer_name: args.customer_name ?? body.customer_name ?? callerName,
-    caller_name: args.caller_name ?? body.caller_name ?? callerName,
-    language: language ?? "en",
+    customer_phone: customerPhone,
+    caller_phone: callerPhone,
+    customer_name: customerName,
+    caller_name: callerName,
+    language,
+    lang: language,
   };
 }
 
@@ -400,13 +414,12 @@ export async function parseRetellJson(
   const body = await parseJson(request);
   const args = asRecord(body.args);
   const call = asRecord(body.call);
-  const callId = args.call_id ?? body.call_id ?? call.call_id;
-  if (options.requireCallId && (callId === undefined || callId === null || (typeof callId === "string" && !callId.trim()))) {
-    throw new RetellApiError("call_id is required.", 400);
-  }
-  if (options.requireLanguage) {
-    readRequiredLanguage(firstNonEmpty([args.lang, args.language, body.lang, body.language]));
-  }
+  const callArgs = asRecord(call.args);
+  const mergedArgs = { ...callArgs, ...args };
+  const callId = firstNonEmpty([mergedArgs.call_id, body.call_id, call.call_id]);
+  readCallId(callId, options.requireCallId ?? false);
+  const language = firstNonEmpty([mergedArgs.lang, mergedArgs.language, body.lang, body.language, call.lang, call.language]);
+  if (options.requireLanguage) readRequiredLanguage(language);
   return normalizeRetellPayload(body);
 }
 
