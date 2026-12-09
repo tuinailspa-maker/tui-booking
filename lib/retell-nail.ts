@@ -1,6 +1,8 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { buildE164 } from "@/data/phone";
 import { getServiceVariationLinks } from "@/data/squareVariations";
+import { serviceById, type ServiceAddOn } from "@/data/serviceTree";
+import { squareAddonVariationLinkKey, surchargeLinkKey } from "@/data/squareServiceMap";
 import {
   SQUARE_NAIL_LOCATION_ID,
   SQUARE_NAIL_TIME_ZONE,
@@ -163,21 +165,71 @@ export function normalizeNorthAmericanPhone(value: unknown): string {
 }
 
 export function readCategory(value: unknown): NailServiceCategory {
-  if (value === "repair" || value === "hands" || value === "feet" || value === "wax") return value;
-  throw new RetellApiError("service_category must be repair, hands, feet, or wax.", 400);
+  if (value === "repair" || value === "hands" || value === "feet" || value === "removal" || value === "wax") return value;
+  throw new RetellApiError("service_category must be repair, hands, feet, removal, or wax.", 400);
 }
 
 function normalizeName(value: string) {
   return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
+const PLACEHOLDER_CUSTOMER_NAMES = new Set([
+  "anonymous", "caller", "customer", "don t know", "dont know", "guest", "i don t know", "i dont know", "n a", "na", "name", "no name", "none", "not provided", "not sure", "null", "phone customer", "square customer", "test", "unknown", "unclear", "unclear audio", "unintelligible", "placeholder",
+]);
+
+export function isClearCustomerName(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const name = value.trim();
+  const normalized = normalizeName(name);
+  return name.length >= 2 && name.length <= 120 && /\p{L}/u.test(name)
+    && !PLACEHOLDER_CUSTOMER_NAMES.has(normalized)
+    && !/^(?:unknown|unclear|placeholder|caller|guest|customer|test)(?:\s|$)/.test(normalized)
+    && !/[{}<>]/.test(name);
+}
+
+export function readCustomerName(value: unknown, required = true): string | null {
+  const name = readText(value, "customer_name", 120, required);
+  if (name && !isClearCustomerName(name)) {
+    throw new RetellApiError("customer_name must be a clear name, not a placeholder or uncertain transcription.", 400);
+  }
+  return name;
+}
+
+const REMOVAL_ALIASES: Record<string, string[]> = {
+  "removal-shellac": ["shellac remover", "shellac removal", "gel polish remover", "gel polish removal", "remover shellac"],
+  "removal-enhancement": ["enhancement remover", "enhancement removal", "acrylic removal", "gel x removal", "remover enhancement"],
+};
+
 export function findService(category: NailServiceCategory, name: string): NailServiceVariation {
   const needle = normalizeName(name);
+  if (category === "removal" && needle === "remover") {
+    throw new RetellApiError("Please specify Shellac / Gel Polish removal or nail enhancement removal.", 400);
+  }
   const found = SQUARE_SERVICE_VARIATIONS[category].find((service) =>
-    service.serviceId === name || normalizeName(service.nameEn) === needle || normalizeName(service.nameFr) === needle,
+    service.serviceId === name
+    || normalizeName(service.nameEn) === needle
+    || normalizeName(service.nameFr) === needle
+    || (REMOVAL_ALIASES[service.serviceId] ?? []).some((alias) => normalizeName(alias) === needle),
   );
   if (!found) throw new RetellApiError(`No Square service mapping was found for "${name}" in ${category}.`, 400);
   return found;
+}
+
+export function parseServiceAddOn(service: NailServiceVariation, value: unknown): ServiceAddOn | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string") throw new RetellApiError("add_on_key must be a string.", 400);
+  const addOn = serviceById.get(service.serviceId)?.addOn;
+  if (!addOn || addOn.key !== value) throw new RetellApiError("The selected add-on is not available for this service.", 400);
+  return addOn;
+}
+
+export async function getLiveServiceAddOn(service: NailServiceVariation, addOn: ServiceAddOn) {
+  const live = await getServiceVariationLinks();
+  const variation = live.get(squareAddonVariationLinkKey(addOn.key)) ?? live.get(surchargeLinkKey(service.serviceId, addOn.key));
+  if (!variation || variation.priceCents !== Math.round(addOn.priceCad * 100) || variation.durationMinutes !== addOn.durationMinutes) {
+    throw new RetellApiError("The selected add-on is not currently available in the Square booking catalog.", 409);
+  }
+  return { variationId: variation.variationId, version: variation.version, durationMinutes: addOn.durationMinutes };
 }
 
 export async function getLiveService(service: NailServiceVariation) {

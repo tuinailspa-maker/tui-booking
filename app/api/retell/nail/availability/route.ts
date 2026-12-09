@@ -1,9 +1,9 @@
-import { errorResponse, retellAuthError, findService, getEligibleTeamMembers, getLiveService, isValidDate, parseRetellJson, parsePreferredTime, readCategory, readText, requireSquareLocation, RetellApiError, squareRequest, torontoDateTimeToIso } from "@/lib/retell-nail";
+import { errorResponse, retellAuthError, findService, getEligibleTeamMembers, getLiveService, getLiveServiceAddOn, isValidDate, parseRetellJson, parsePreferredTime, parseServiceAddOn, readCategory, readText, requireSquareLocation, RetellApiError, squareRequest, torontoDateTimeToIso } from "@/lib/retell-nail";
 import { SQUARE_NAIL_TIME_ZONE } from "@/lib/square-nail-map";
 
 type SquareAvailability = {
   start_at?: string;
-  appointment_segments?: { team_member_id?: string; duration_minutes?: number }[];
+  appointment_segments?: { service_variation_id?: string; team_member_id?: string; duration_minutes?: number }[];
 };
 
 export async function POST(request: Request) {
@@ -19,6 +19,8 @@ export async function POST(request: Request) {
     const preferredTechnician = readText(body.preferred_technician, "preferred_technician", 100, false);
     const service = findService(category, serviceName);
     const liveService = await getLiveService(service);
+    const addOn = parseServiceAddOn(service, body.add_on_key);
+    const liveAddOn = addOn ? await getLiveServiceAddOn(service, addOn) : null;
     const eligible = getEligibleTeamMembers(category, service);
     const filtered = preferredTechnician
       ? eligible.filter((member) => member.name.toLowerCase() === preferredTechnician.toLowerCase() || member.id === preferredTechnician)
@@ -33,7 +35,10 @@ export async function POST(request: Request) {
       body: JSON.stringify({ query: { filter: {
         start_at_range: { start_at: torontoDateTimeToIso(preferredDate, startMinute), end_at: torontoDateTimeToIso(preferredDate, endMinute) },
         location_id: locationId,
-        segment_filters: [{ service_variation_id: liveService.variationId, team_member_id_filter: { any: filtered.map((member) => member.id) } }],
+        segment_filters: [
+          { service_variation_id: liveService.variationId, team_member_id_filter: { any: filtered.map((member) => member.id) } },
+          ...(liveAddOn ? [{ service_variation_id: liveAddOn.variationId, team_member_id_filter: { any: filtered.map((member) => member.id) } }] : []),
+        ],
       } } }),
     });
     const allowedById = new Map(filtered.map((member) => [member.id, member]));
@@ -41,14 +46,17 @@ export async function POST(request: Request) {
       if (!availability.start_at) return [];
       const date = new Date(availability.start_at);
       if (!Number.isFinite(date.getTime())) return [];
-      const segment = availability.appointment_segments?.find((item) => item.team_member_id && allowedById.has(item.team_member_id));
-      if (!segment?.team_member_id) return [];
+      const segments = availability.appointment_segments ?? [];
+      const baseSegment = segments.find((item) => item.service_variation_id === liveService.variationId && item.team_member_id && allowedById.has(item.team_member_id));
+      if (!baseSegment?.team_member_id) return [];
+      const addOnSegment = liveAddOn ? segments.find((item) => item.service_variation_id === liveAddOn.variationId && item.team_member_id === baseSegment.team_member_id) : undefined;
+      if (liveAddOn && !addOnSegment) return [];
       const localTime = new Intl.DateTimeFormat("en-GB", { timeZone: SQUARE_NAIL_TIME_ZONE, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
       const [hour, minute] = localTime.split(":").map(Number);
       const start = hour * 60 + minute;
-      const duration = segment.duration_minutes ?? liveService.durationMinutes;
+      const duration = (baseSegment.duration_minutes ?? liveService.durationMinutes) + (liveAddOn ? addOnSegment?.duration_minutes ?? liveAddOn.durationMinutes : 0);
       if (category === "repair" && (start < 720 || start + duration > 1080)) return [];
-      return [{ start_at: date.toISOString(), duration_minutes: duration, technician: allowedById.get(segment.team_member_id)! }];
+      return [{ start_at: date.toISOString(), duration_minutes: duration, technician: allowedById.get(baseSegment.team_member_id)! }];
     }).sort((a, b) => {
       if (preferredTimeMinutes === null) return a.start_at.localeCompare(b.start_at);
       const toMinutes = (slot: typeof a) => {
@@ -59,7 +67,7 @@ export async function POST(request: Request) {
       return Math.abs(toMinutes(a) - preferredTimeMinutes) - Math.abs(toMinutes(b) - preferredTimeMinutes);
     }).slice(0, 80);
 
-    return Response.json({ ok: true, service: { category, name: service.nameEn, variation_id: liveService.variationId }, preferred_date: preferredDate, timezone: SQUARE_NAIL_TIME_ZONE, slots });
+    return Response.json({ ok: true, service: { category, name: service.nameEn, variation_id: liveService.variationId }, add_on: addOn ? { key: addOn.key, name: addOn.nameEn } : null, preferred_date: preferredDate, timezone: SQUARE_NAIL_TIME_ZONE, slots });
   } catch (error) {
     return errorResponse(error);
   }

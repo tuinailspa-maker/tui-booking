@@ -1,5 +1,5 @@
 import { findVerifiedRetellCallContact } from "@/data/retellCallContacts";
-import { errorResponse, retellAuthError, findOrCreateSquareCustomer, findSquareCustomerByPhone, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
+import { errorResponse, retellAuthError, findOrCreateSquareCustomer, findSquareCustomerByPhone, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readCustomerName, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
 
 const SIX_MONTHS_MS = 183 * 24 * 60 * 60 * 1000;
 const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
@@ -71,16 +71,16 @@ export async function POST(request: Request) {
     const body = await parseRetellJson(request);
     const callId = readCallId(body.call_id, false);
     const verifiedContact = callId ? await findVerifiedRetellCallContact(callId) : null;
-    const name = verifiedContact?.customerName ?? readText(body.customer_name, "customer_name", 120, false);
+    const name = verifiedContact?.customerName ?? readCustomerName(body.customer_name, false);
     const rawPhone = verifiedContact?.customerPhone ?? readText(body.customer_phone, "customer_phone", 50, false);
     if (!name && !rawPhone) throw new RetellApiError("Provide customer_phone or customer_name.", 400);
     const phone = verifiedContact?.customerPhone ?? (rawPhone ? normalizeNorthAmericanPhone(rawPhone) : null);
     const locationId = requireSquareLocation();
     let customer = await searchCustomer(phone, name);
     let profileCreated = false;
-    if (!customer && phone && verifiedContact) {
+    if (!customer && phone && name && verifiedContact) {
       customer = await findOrCreateSquareCustomer(
-        name ?? "Phone customer",
+        name,
         phone,
         "Verified caller profile created during Retell customer history lookup.",
       );

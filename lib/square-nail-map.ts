@@ -14,7 +14,7 @@ export const SQUARE_TEAM_IDS = {
   Melika: SQUARE_TEAM_MEMBER_IDS.Melika,
 } as const;
 
-export type NailServiceCategory = "repair" | "hands" | "feet" | "wax";
+export type NailServiceCategory = "repair" | "hands" | "feet" | "removal" | "wax";
 export type NailServiceVariation = {
   serviceId: string;
   nameEn: string;
@@ -51,5 +51,6 @@ export const SQUARE_SERVICE_VARIATIONS: Record<NailServiceCategory, readonly Nai
   repair: staticVariations.filter((service) => service.serviceId.startsWith("repair-")),
   hands: staticVariations.filter((service) => service.serviceId.startsWith("hands-") || service.serviceId.startsWith("enhancement-")),
   feet: staticVariations.filter((service) => service.serviceId.startsWith("feet-")),
+  removal: staticVariations.filter((service) => service.serviceId.startsWith("removal-")),
   wax: staticVariations.filter((service) => service.serviceId.startsWith("waxing-")),
 };

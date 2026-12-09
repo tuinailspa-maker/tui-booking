@@ -56,7 +56,7 @@ const surcharge = (key: ServiceAddOnKey, nameEn: string, nameFr: string, basePri
 });
 const lengthMlAddOn = (basePrice: number) => surcharge("length-ml", "M/L", "M/L", basePrice, 10);
 const overThreeWeeksAddOn = (basePrice: number) => surcharge("over-3-weeks", "If nails over 3 weeks", "Ongles de plus de 3 semaines", basePrice, 5);
-const extraCallusRemoverAddOn = (basePrice: number) => surcharge("extra-callus-remover", "Extra callus remover", "Soin anti-callosités supplémentaire", basePrice, 20);
+const extraCallusRemoverAddOn = (basePrice: number) => surcharge("extra-callus-remover", "Extra Callus Remover Heels", "Soin supplémentaire des callosités des talons", basePrice, 20);
 const extraCalciumGelAddOn = (basePrice: number) => surcharge("extra-calcium-gel", "Extra Strong Calcium gel", "Gel calcium extra-fort", basePrice, 5, 10);
 
 export const serviceTree: ServiceBranch[] = [
