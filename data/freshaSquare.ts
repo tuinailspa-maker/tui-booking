@@ -8,7 +8,11 @@ const CANCELLED = new Set(["CANCELLED_BY_CUSTOMER", "CANCELLED_BY_SELLER", "DECL
 export class FreshaSquareError extends Error {}
 
 function squareUrl() {
-  return process.env.SQUARE_ENVIRONMENT === "sandbox" ? SQUARE_SANDBOX_URL : SQUARE_PRODUCTION_URL;
+  const environment = process.env.SQUARE_ENVIRONMENT?.trim();
+  if (environment !== "sandbox" && environment !== "production") {
+    throw new FreshaSquareError("SQUARE_ENVIRONMENT must be set to sandbox or production.");
+  }
+  return environment === "sandbox" ? SQUARE_SANDBOX_URL : SQUARE_PRODUCTION_URL;
 }
 
 function squareTeamMap(): Record<string, string> {
