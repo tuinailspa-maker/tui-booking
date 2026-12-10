@@ -98,6 +98,10 @@ function jsonError(error: string, status: number) {
   return Response.json({ ok: false, error }, { status });
 }
 
+function emptyCustomerHistory() {
+  return Response.json({ ok: true, customer: null, history: [], isNewCustomer: true });
+}
+
 export async function POST(request: Request) {
   if (!isAuthorized(request)) return jsonError("Unauthorized", 401);
 
@@ -151,7 +155,16 @@ export async function POST(request: Request) {
       }, TOOL_TIMEOUT_MS);
     });
 
-    return await Promise.race([handler(internalRequest), timeoutResponse]);
+    const responsePromise = handler(internalRequest).then(async (response) => {
+      if (toolName !== "lookup_customer_history" || response.status < 400) return response;
+      const payload = asObject(await response.clone().json().catch(() => null));
+      if (typeof payload?.error === "string" && /^resource not found\.?$/i.test(payload.error.trim())) {
+        return emptyCustomerHistory();
+      }
+      return response;
+    });
+
+    return await Promise.race([responsePromise, timeoutResponse]);
   } catch {
     return jsonError("Tool execution failed.", 500);
   } finally {

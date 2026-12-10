@@ -1,5 +1,5 @@
 import { findVerifiedRetellCallContact } from "@/data/retellCallContacts";
-import { errorResponse, retellAuthError, findOrCreateSquareCustomer, findSquareCustomerByPhone, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readCustomerName, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
+import { errorResponse, retellAuthError, findSquareCustomerByPhone, normalizeNorthAmericanPhone, parseRetellJson, readCallId, readCustomerName, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
 
 const SIX_MONTHS_MS = 183 * 24 * 60 * 60 * 1000;
 const YEAR_MS = 365 * 24 * 60 * 60 * 1000;
@@ -43,7 +43,13 @@ async function listCustomerBookings(customerId: string, locationId: string) {
     url.searchParams.set("start_at_max", through);
     url.searchParams.set("limit", "100");
     if (cursor) url.searchParams.set("cursor", cursor);
-    const result = await squareRequest<{ bookings?: SquareBooking[]; cursor?: string }>(url.pathname + url.search, { method: "GET" });
+    let result: { bookings?: SquareBooking[]; cursor?: string };
+    try {
+      result = await squareRequest<{ bookings?: SquareBooking[]; cursor?: string }>(url.pathname + url.search, { method: "GET" });
+    } catch (error) {
+      if (error instanceof RetellApiError && /^resource not found\.?$/i.test(error.message.trim())) return bookings;
+      throw error;
+    }
     bookings.push(...(result.bookings ?? []));
     cursor = result.cursor;
     if (!cursor) break;
@@ -76,30 +82,12 @@ export async function POST(request: Request) {
     if (!name && !rawPhone) throw new RetellApiError("Provide customer_phone or customer_name.", 400);
     const phone = verifiedContact?.customerPhone ?? (rawPhone ? normalizeNorthAmericanPhone(rawPhone) : null);
     const locationId = requireSquareLocation();
-    let customer = await searchCustomer(phone, name);
-    let profileCreated = false;
-    if (!customer && phone && name && verifiedContact) {
-      customer = await findOrCreateSquareCustomer(
-        name,
-        phone,
-        "Verified caller profile created during Retell customer history lookup.",
-      );
-      profileCreated = true;
-    }
-    if (!customer) return Response.json({
-      ok: true,
-      found: false,
-      should_create_profile: Boolean(phone && verifiedContact),
-      suggested_popup: !verifiedContact,
-      customer: null,
-      completed: [],
-      upcoming: [],
-      message: verifiedContact
-        ? "No matching Square customer was found; a phone number is needed to create a profile."
-        : "No matching Square customer was found; verify the caller before creating a profile.",
-    });
+    const customer = await searchCustomer(rawPhone ?? phone, name);
+    if (!customer) return Response.json({ ok: true, customer: null, history: [], isNewCustomer: true });
 
     const bookings = await listCustomerBookings(customer.id, locationId);
+    if (bookings.length === 0) return Response.json({ ok: true, customer: null, history: [], isNewCustomer: true });
+
     const serviceNames = await readServiceNames(bookings);
     const now = Date.now();
     const toSummary = (booking: SquareBooking) => ({
@@ -120,7 +108,6 @@ export async function POST(request: Request) {
     return Response.json({
       ok: true,
       found: true,
-      profile_created: profileCreated,
       customer: {
         id: customer.id,
         name: [customer.given_name, customer.family_name].filter(Boolean).join(" ") || null,

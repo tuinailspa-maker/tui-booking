@@ -283,23 +283,23 @@ type SquareCustomer = { id: string; phone_number?: string; given_name?: string; 
 
 export async function findSquareCustomerByPhone(phone: string): Promise<SquareCustomer | null> {
   const normalizedPhone = normalizeNorthAmericanPhone(phone);
-  const searchVariants = [normalizedPhone];
-  const seen = new Set<string>();
-
-  for (const searchPhone of searchVariants) {
-    const result = await squareRequest<{ customers?: SquareCustomer[] }>("/customers/search", {
+  let result: { customers?: SquareCustomer[] };
+  try {
+    result = await squareRequest<{ customers?: SquareCustomer[] }>("/customers/search", {
       method: "POST",
-      body: JSON.stringify({ query: { filter: { phone_number: { exact: searchPhone } } }, limit: 20 }),
+      body: JSON.stringify({ query: { filter: { phone_number: { exact: normalizedPhone } } }, limit: 20 }),
     });
-    for (const customer of result.customers ?? []) {
-      if (seen.has(customer.id)) continue;
-      seen.add(customer.id);
-      if (!customer.phone_number) continue;
-      try {
-        if (normalizeNorthAmericanPhone(customer.phone_number) === normalizedPhone) return customer;
-      } catch {
-        // Ignore malformed phone values returned by Square rather than matching them loosely.
-      }
+  } catch (error) {
+    if (error instanceof RetellApiError && /^resource not found\.?$/i.test(error.message.trim())) return null;
+    throw error;
+  }
+
+  for (const customer of result.customers ?? []) {
+    if (!customer.phone_number) continue;
+    try {
+      if (normalizeNorthAmericanPhone(customer.phone_number) === normalizedPhone) return customer;
+    } catch {
+      // Ignore malformed phone values returned by Square rather than matching them loosely.
     }
   }
 
