@@ -13,7 +13,7 @@ import {
   squareRequest,
 } from "@/lib/retell-nail";
 
-const HISTORY_LOOKBACK_MS = 24 * 30 * 24 * 60 * 60 * 1000; // ~24 tháng để không bỏ sót lịch sử cũ
+const HISTORY_LOOKBACK_MS = 24 * 30 * 24 * 60 * 60 * 1000;
 const UPCOMING_LOOKAHEAD_MS = 365 * 24 * 60 * 60 * 1000;
 
 type SquareCustomer = {
