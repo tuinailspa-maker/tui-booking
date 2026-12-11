@@ -1,11 +1,21 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { parseFreshaEmail } from "@/data/freshaEmailParser";
-import { createFreshaSquareBooking } from "@/data/freshaSquare";
-import { claimFreshaEvent, markFreshaEventFailed, markFreshaEventProcessed } from "@/data/freshaWebhookStore";
+import { containsFreshaSyncMarker } from "@/data/freshaLoopGuard";
+import { cancelFreshaSquareBooking, createFreshaSquareBooking } from "@/data/freshaSquare";
+import {
+  claimFreshaEvent,
+  getFreshaEventStatus,
+  getLatestFreshaBooking,
+  markFreshaEventFailed,
+  markFreshaEventProcessed,
+} from "@/data/freshaWebhookStore";
+import type { AppointmentSnapshot } from "@/data/freshaEmailParser";
 
 const MAX_BODY_BYTES = 1_000_000;
 
 type EmailPayload = { subject: string; text: string; html: string; raw: string };
+
+class WebhookPayloadError extends Error {}
 
 function logEvent(event: string, details: Record<string, unknown>) {
   console.info(JSON.stringify({ service: "fresha-email-webhook", event, ...details }));
@@ -45,6 +55,8 @@ function payloadFields(source: Record<string, unknown>) {
 }
 
 async function readEmailPayload(request: Request): Promise<EmailPayload> {
+  const contentLength = Number(request.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) throw new WebhookPayloadError("Webhook payload exceeds the 1 MB limit.");
   const contentType = request.headers.get("content-type")?.toLowerCase() ?? "";
   if (contentType.includes("multipart/form-data") || contentType.includes("application/x-www-form-urlencoded")) {
     const form = await request.formData();
@@ -54,18 +66,18 @@ async function readEmailPayload(request: Request): Promise<EmailPayload> {
   }
 
   const raw = await request.text();
-  if (Buffer.byteLength(raw, "utf8") > MAX_BODY_BYTES) throw new Error("Webhook payload exceeds the 1 MB limit.");
+  if (Buffer.byteLength(raw, "utf8") > MAX_BODY_BYTES) throw new WebhookPayloadError("Webhook payload exceeds the 1 MB limit.");
   if (contentType.includes("application/json") || raw.trimStart().startsWith("{")) {
     let value: unknown;
     try {
       value = JSON.parse(raw);
     } catch {
-      throw new Error("Webhook JSON body is invalid.");
+      throw new WebhookPayloadError("Webhook JSON body is invalid.");
     }
     const source = objectValue(value);
     const nested = objectValue(source.data);
     const message = objectValue(source.email);
-    const fields = { ...payloadFields(source) };
+    const fields = payloadFields(source);
     const nestedFields = payloadFields({ ...nested, ...message });
     fields.subject ||= nestedFields.subject;
     fields.text ||= nestedFields.text;
@@ -78,6 +90,24 @@ async function readEmailPayload(request: Request): Promise<EmailPayload> {
   if (contentType.includes("text/html")) return { subject, text: "", html: raw, raw };
   const body = raw.replace(/^(?:from|to|date|subject|message-id|mime-version|content-type|content-transfer-encoding)\s*:[^\n]*(?:\n[ \t][^\n]*)*\n/gi, "").trim();
   return { subject, text: body, html: "", raw };
+}
+
+function usable(snapshot: AppointmentSnapshot): snapshot is AppointmentSnapshot & { technician: string; startAt: string; durationMinutes: number } {
+  return Boolean(snapshot.technician && snapshot.startAt && Number.isInteger(snapshot.durationMinutes) && snapshot.durationMinutes! > 0);
+}
+
+function iso(value: string | Date | null | undefined) {
+  if (!value) return null;
+  const parsed = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+function sameAppointment(left: AppointmentSnapshot, right: AppointmentSnapshot) {
+  return Boolean(
+    left.technician && right.technician && left.technician.toLowerCase() === right.technician.toLowerCase() &&
+    left.startAt && right.startAt && Math.abs(Date.parse(left.startAt) - Date.parse(right.startAt)) < 60_000 &&
+    left.durationMinutes === right.durationMinutes,
+  );
 }
 
 export async function GET() {
@@ -94,65 +124,145 @@ export async function POST(request: Request) {
   let eventKey: string | null = null;
   try {
     const email = await readEmailPayload(request);
-    const parsed = parseFreshaEmail(email, process.env.SPA_TIMEZONE?.trim() || process.env.TZ?.trim() || "America/Toronto");
+    if (containsFreshaSyncMarker(email.subject, email.text, email.html, email.raw)) {
+      logEvent("loop_guard_ignored", { source: "square_sync_marker" });
+      return Response.json({ ok: true, processed: false, reason: "fresha_sync_loop_guard" });
+    }
+
+    const timeZone = process.env.SPA_TIMEZONE?.trim() || process.env.TZ?.trim() || "America/Toronto";
+    const parsed = parseFreshaEmail(email, timeZone);
     const normalizedEmail = `${email.subject}\n${email.text || email.html || email.raw}`.replace(/\s+/g, " ").trim().toLowerCase();
-    eventKey = parsed.bookingReference
-      ? `booking:${parsed.bookingReference.toLowerCase()}`
-      : `email:${createHash("sha256").update(normalizedEmail).digest("hex")}`;
+    const contentHash = createHash("sha256").update(normalizedEmail).digest("hex");
+    eventKey = `${parsed.bookingReference ? `booking:${parsed.bookingReference.toLowerCase()}` : "email"}:${parsed.eventType}:${contentHash}`;
 
     logEvent("email_received", { hasSubject: Boolean(email.subject), hasText: Boolean(email.text || email.html || email.raw) });
     logEvent("email_parsed", {
+      eventType: parsed.eventType,
       bookingReference: parsed.bookingReference,
-      technician: parsed.technician,
-      startAt: parsed.startAt,
-      durationMinutes: parsed.durationMinutes,
-      timeZone: process.env.SPA_TIMEZONE?.trim() || process.env.TZ?.trim() || "America/Toronto",
+      appointment: parsed.appointment,
+      oldAppointment: parsed.oldAppointment,
+      timeZone,
     });
 
-    if (!parsed.technician || !parsed.startAt || !parsed.durationMinutes) {
-      logEvent("email_skipped", { eventKey, reason: "Could not identify a configured technician, valid local date/time, and duration." });
-      return Response.json({ ok: true, processed: false, reason: "booking_details_unrecognized" });
-    }
-
-    const claim = await claimFreshaEvent({
+    const details = {
       eventKey,
+      eventType: parsed.eventType,
       bookingReference: parsed.bookingReference,
-      technician: parsed.technician,
-      startAt: parsed.startAt,
-      durationMinutes: parsed.durationMinutes,
-    });
+      technician: parsed.appointment.technician,
+      startAt: parsed.appointment.startAt,
+      durationMinutes: parsed.appointment.durationMinutes,
+      oldTechnician: parsed.oldAppointment.technician,
+      oldStartAt: parsed.oldAppointment.startAt,
+      oldDurationMinutes: parsed.oldAppointment.durationMinutes,
+    };
+    const claim = await claimFreshaEvent(details);
     if (claim === "duplicate") {
-      logEvent("duplicate_ignored", { eventKey });
-      return Response.json({ ok: true, duplicate: true });
+      const status = await getFreshaEventStatus(eventKey);
+      if (status === "processed") {
+        logEvent("duplicate_ignored", { eventKey });
+        return Response.json({ ok: true, duplicate: true });
+      }
+      logEvent("event_already_processing", { eventKey, status });
+      return Response.json({ ok: false, retryable: true, reason: "event_processing" }, { status: 503, headers: { "Retry-After": "30" } });
     }
+
+    const target: AppointmentSnapshot = { ...parsed.appointment };
+    const previousFromEmail = parsed.oldAppointment;
 
     try {
+      const latest = parsed.bookingReference ? await getLatestFreshaBooking(parsed.bookingReference) : null;
+      const latestSnapshot: AppointmentSnapshot = {
+        technician: latest?.technician ?? null,
+        startAt: iso(latest?.start_at),
+        durationMinutes: latest?.duration_minutes ?? null,
+      };
+      if (parsed.eventType === "BOOKING_RESCHEDULED") {
+        target.technician ??= previousFromEmail.technician ?? latestSnapshot.technician;
+        target.durationMinutes ??= previousFromEmail.durationMinutes ?? latestSnapshot.durationMinutes;
+      }
+      if (parsed.eventType !== "BOOKING_CANCELLED" && !usable(target)) {
+        await markFreshaEventProcessed(eventKey, null);
+        logEvent("event_skipped", { eventKey, eventType: parsed.eventType, reason: "Target appointment details were incomplete." });
+        return Response.json({ ok: true, processed: false, reason: "booking_details_unrecognized" });
+      }
+      const previousSnapshot: AppointmentSnapshot = {
+        technician: previousFromEmail.technician ?? latestSnapshot.technician,
+        startAt: previousFromEmail.startAt ?? latestSnapshot.startAt,
+        durationMinutes: previousFromEmail.durationMinutes ?? latestSnapshot.durationMinutes,
+      };
+      const trackedSquareId = latest?.event_type === "BOOKING_CANCELLED" ? null : latest?.square_booking_id ?? null;
+
+      if (parsed.eventType === "BOOKING_CANCELLED" || parsed.eventType === "BOOKING_RESCHEDULED") {
+        if (parsed.eventType === "BOOKING_RESCHEDULED" && latest && latest.event_type !== "BOOKING_CANCELLED" && sameAppointment(latestSnapshot, target)) {
+          await markFreshaEventProcessed(eventKey, latest.square_booking_id);
+          logEvent("reschedule_already_applied", { eventKey, squareBookingId: latest.square_booking_id });
+          return Response.json({ ok: true, processed: true, created: false, unchanged: true });
+        }
+
+        const cancellation = await cancelFreshaSquareBooking({
+          eventKey,
+          bookingReference: parsed.bookingReference,
+          squareBookingId: trackedSquareId,
+          technician: previousSnapshot.technician,
+          startAt: previousSnapshot.startAt,
+          durationMinutes: previousSnapshot.durationMinutes,
+        });
+        const oldBlockMissing = "alreadyMissing" in cancellation && cancellation.alreadyMissing;
+        const ambiguous = "ambiguous" in cancellation && cancellation.ambiguous;
+        const notOwned = "notOwned" in cancellation && cancellation.notOwned;
+        const outcome = cancellation.cancelled
+          ? "old_square_block_cancelled"
+          : oldBlockMissing
+            ? "old_square_block_already_absent"
+            : ambiguous
+              ? "old_square_block_ambiguous"
+              : notOwned
+                ? "old_square_booking_not_fresha_managed"
+                : "old_square_block_not_removed";
+        logEvent(outcome, {
+          eventKey,
+          eventType: parsed.eventType,
+          squareBookingId: cancellation.bookingId,
+        });
+        if (parsed.eventType === "BOOKING_CANCELLED") {
+          await markFreshaEventProcessed(eventKey, null);
+          return Response.json({ ok: true, processed: true, cancelled: cancellation.cancelled, oldBlockMissing });
+        }
+      }
+
       const squareResult = await createFreshaSquareBooking({
         eventKey,
-        technician: parsed.technician,
-        startAt: parsed.startAt,
-        durationMinutes: parsed.durationMinutes,
+        eventType: parsed.eventType === "BOOKING_RESCHEDULED" ? parsed.eventType : "BOOKING_CREATED",
+        technician: target.technician!,
+        startAt: target.startAt!,
+        durationMinutes: target.durationMinutes!,
         bookingReference: parsed.bookingReference,
       });
       await markFreshaEventProcessed(eventKey, squareResult.bookingId);
-      logEvent(squareResult.created ? "square_booking_created" : "slot_already_occupied", {
+      logEvent(squareResult.created ? "new_square_block_created" : squareResult.occupied ? "new_square_slot_already_occupied" : "new_square_block_already_present", {
         eventKey,
+        eventType: parsed.eventType,
         squareBookingId: squareResult.bookingId,
-        technician: parsed.technician,
-        startAt: parsed.startAt,
-        durationMinutes: parsed.durationMinutes,
+        technician: target.technician,
+        startAt: target.startAt,
+        durationMinutes: target.durationMinutes,
       });
-      return Response.json({ ok: true, processed: true, created: squareResult.created });
+      return Response.json({ ok: true, processed: true, created: squareResult.created, occupied: squareResult.occupied });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown Square booking error.";
       await markFreshaEventFailed(eventKey, message).catch((storeError) => {
         logEvent("failure_recording_failed", { eventKey, message: storeError instanceof Error ? storeError.message : "Database update failed." });
       });
-      logEvent("square_booking_failed", { eventKey, message });
-      return Response.json({ ok: true, processed: false, reason: "square_processing_failed" });
+      logEvent("square_processing_failed", { eventKey, eventType: parsed.eventType, message });
+      return Response.json({ ok: false, processed: false, retryable: true, reason: "square_processing_failed" }, { status: 503, headers: { "Retry-After": "30" } });
     }
   } catch (error) {
-    logEvent("processing_failed", { eventKey, message: error instanceof Error ? error.message : "Unknown webhook processing error." });
-    return Response.json({ ok: true, processed: false, reason: "processing_failed" });
+    const message = error instanceof Error ? error.message : "Unknown webhook processing error.";
+    const invalidPayload = error instanceof WebhookPayloadError;
+    logEvent("processing_failed", { eventKey, message, retryable: !invalidPayload });
+    return Response.json(
+      { ok: false, processed: false, retryable: !invalidPayload, reason: invalidPayload ? "invalid_payload" : "processing_failed" },
+      { status: invalidPayload ? 400 : 503, headers: invalidPayload ? undefined : { "Retry-After": "30" } },
+    );
   }
 }
