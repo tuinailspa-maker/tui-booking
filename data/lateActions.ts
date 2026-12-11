@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { checkinPool, square, telegram, type SquareBooking } from "@/data/lateCheckin";
+import { checkinPool, square, SquareApiError, telegram, type SquareBooking } from "@/data/lateCheckin";
 import { fetchBusyWindows, overlapsBusy } from "@/data/squareStaff";
 import { isWithinBusinessHours } from "@/data/staffSchedule";
 import { bumpSquareSyncVersion } from "@/data/squareSync";
@@ -87,7 +87,9 @@ export async function releaseLateAction(bookingId: string, action: LateAction) {
 
 async function getBooking(bookingId: string) {
   const result = await square<{ booking?: SquareBooking }>(`/bookings/${encodeURIComponent(bookingId)}`);
-  if (!result.booking || typeof result.booking.version !== "number") throw new Error("Appointment not found on Square.");
+  if (!result.booking || result.booking.id !== bookingId || typeof result.booking.version !== "number") {
+    throw new Error("Appointment not found on Square.");
+  }
   return result.booking;
 }
 
@@ -96,14 +98,21 @@ function isActive(booking: SquareBooking) {
 }
 
 async function assertNextSlotAvailable(booking: SquareBooking, nextStart: string) {
-  const locationId = process.env.SQUARE_LOCATION_ID;
+  const configuredLocationId = process.env.SQUARE_LOCATION_ID;
+  const locationId = booking.location_id || configuredLocationId;
   const segments = booking.appointment_segments ?? [];
-  if (!locationId || !segments.length || segments.some((segment) => !segment.service_variation_id || !segment.team_member_id)) {
-    throw new Error("Square could not verify every service and technician for this appointment. Please cancel or rebook instead.");
+  if (!locationId || !segments.length || segments.some((segment) => !segment.service_variation_id || !segment.team_member_id || !segment.duration_minutes)) {
+    console.error("[v0] Cannot verify Square late-push booking details", {
+      bookingId: booking.id,
+      bookingLocationId: booking.location_id,
+      configuredLocationId,
+      segmentCount: segments.length,
+    });
+    throw new Error("BOOKING_DETAILS_UNAVAILABLE");
   }
   const startMs = Date.parse(nextStart);
-  if (!Number.isFinite(startMs)) throw new Error("Square returned an invalid appointment time.");
-  const availability = await square<{ availabilities?: { start_at?: string; appointment_segments?: { duration_minutes?: number; team_member_id?: string; service_variation_id?: string }[] }[] }>(
+  if (!Number.isFinite(startMs)) throw new Error("BOOKING_DETAILS_UNAVAILABLE");
+  const availability = await square<{ availabilities?: Array<{ start_at?: string; appointment_segments?: Array<{ duration_minutes?: number; team_member_id?: string; service_variation_id?: string }> }> }>(
     "/bookings/availability/search",
     "POST",
     { query: { filter: {
@@ -117,17 +126,23 @@ async function assertNextSlotAvailable(booking: SquareBooking, nextStart: string
   );
   const exact = (availability.availabilities ?? []).find((item) => item.start_at && Math.abs(Date.parse(item.start_at) - startMs) < 1000);
   const actual = exact?.appointment_segments ?? [];
-  const exactMatch = Boolean(exact && actual.length === segments.length && segments.every((expected, index) =>
-    actual[index]?.team_member_id === expected.team_member_id
-    && actual[index]?.service_variation_id === expected.service_variation_id
-    && (expected.duration_minutes == null || actual[index]?.duration_minutes === expected.duration_minutes)
+  const exactMatch = Boolean(exact && actual.length === segments.length && segments.every((expected) =>
+    actual.some((candidate) => candidate.team_member_id === expected.team_member_id
+      && candidate.service_variation_id === expected.service_variation_id
+      && candidate.duration_minutes === expected.duration_minutes)
   ));
   if (exactMatch) return;
 
-  // A +15-minute move can overlap the same Square booking being moved. If the only
-  // conflict is that booking, let Square's versioned update make the final availability decision.
   const duration = segments.reduce((total, segment) => total + (segment.duration_minutes ?? 0), 0);
   if (!duration || !isWithinBusinessHours(nextStart, duration)) throw new Error("NEXT_SLOT_UNAVAILABLE");
+
+  // Square may omit a target that overlaps the booking being moved. Permit only that
+  // specific case after checking other bookings for every assigned team-member segment.
+  const currentStartMs = Date.parse(booking.start_at ?? "");
+  const currentEndMs = currentStartMs + duration * 60_000;
+  if (!Number.isFinite(currentStartMs) || startMs >= currentEndMs || startMs + duration * 60_000 <= currentStartMs) {
+    throw new Error("NEXT_SLOT_UNAVAILABLE");
+  }
   let offsetMinutes = 0;
   for (const segment of segments) {
     const segmentStart = startMs + offsetMinutes * 60_000;
@@ -154,20 +169,40 @@ export async function executeLateAction(bookingId: string, action: LateAction) {
 
   if (action === "push15") {
     if (!booking.start_at) throw new Error("Appointment time is missing on Square.");
-    const start = new Date(Date.parse(booking.start_at) + 15 * 60_000).toISOString();
+    const currentStartMs = Date.parse(booking.start_at);
+    if (!Number.isFinite(currentStartMs)) throw new Error("BOOKING_DETAILS_UNAVAILABLE");
+    // Date arithmetic advances the appointment by 15 elapsed minutes and toISOString
+    // sends Square an unambiguous ISO-8601 UTC timestamp across Toronto DST changes.
+    const start = new Date(currentStartMs + 15 * 60_000).toISOString();
     await assertNextSlotAvailable(booking, start);
     const marker = "[PUSHED_15M]";
     const note = booking.seller_note ?? "";
     const updatedNote = note.includes(marker) ? note : `${note.slice(0, 500 - marker.length - 1)} ${marker}`.trim();
+    let result: { booking?: SquareBooking };
     try {
-      const result = await square<{ booking?: SquareBooking }>(`/bookings/${encodeURIComponent(bookingId)}`, "PUT", {
-        booking: { version: booking.version, start_at: start, seller_note: updatedNote.slice(0, 500) },
+      result = await square<{ booking?: SquareBooking }>(`/bookings/${encodeURIComponent(bookingId)}`, "PUT", {
+        booking: { version: booking.version, location_id: booking.location_id || process.env.SQUARE_LOCATION_ID, start_at: start, appointment_segments: booking.appointment_segments, seller_note: updatedNote.slice(0, 500) },
       });
-      await bumpSquareSyncVersion("booking.late.pushed15").catch(() => undefined);
-      return { booking: result.booking ?? { ...booking, start_at: start }, message: "Appointment moved 15 minutes later." };
-    } catch {
-      throw new Error("NEXT_SLOT_UNAVAILABLE");
+    } catch (error) {
+      if (error instanceof SquareApiError && [409, 422].includes(error.httpStatus)) {
+        const latest = await getBooking(bookingId).catch(() => null);
+        if (latest && !isActive(latest)) throw new Error("APPOINTMENT_INACTIVE");
+        if (latest && latest.start_at !== booking.start_at) throw new Error("APPOINTMENT_CHANGED");
+        throw new Error("NEXT_SLOT_UNAVAILABLE");
+      }
+      throw error;
     }
+    if (result.booking && (result.booking.id !== bookingId || result.booking.location_id !== (booking.location_id || process.env.SQUARE_LOCATION_ID))) {
+      console.error("[v0] Square late-push response did not match requested booking", {
+        requestedBookingId: bookingId,
+        returnedBookingId: result.booking.id,
+        requestedLocationId: booking.location_id || process.env.SQUARE_LOCATION_ID,
+        returnedLocationId: result.booking.location_id,
+      });
+      throw new Error("SQUARE_BOOKING_MISMATCH");
+    }
+    await bumpSquareSyncVersion("booking.late.pushed15").catch(() => undefined);
+    return { booking: result.booking ?? { ...booking, start_at: start }, message: "Appointment moved 15 minutes later." };
   }
 
   await cancelSquareBooking(booking);

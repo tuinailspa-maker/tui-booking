@@ -60,8 +60,14 @@ export async function POST(request: Request) {
       await releaseLateAction(credentials.id, selectedAction).catch(() => undefined);
       if (error instanceof Error && error.message === "NEXT_SLOT_UNAVAILABLE") {
         return NextResponse.json({
-          error: "The next 15-minute slot is unavailable. Please cancel or book another time. / Le prochain créneau dans 15 minutes est indisponible. Veuillez annuler ou choisir un autre rendez-vous.",
+          error: "The +15-minute time is currently full. Please choose another time or book a new appointment. / Le créneau +15 minutes est complet. Choisissez une autre heure ou prenez un nouveau rendez-vous.",
           code: "NEXT_SLOT_UNAVAILABLE",
+        }, { status: 409, headers: noStore });
+      }
+      if (error instanceof Error && ["APPOINTMENT_CHANGED", "APPOINTMENT_INACTIVE"].includes(error.message)) {
+        return NextResponse.json({
+          error: "This appointment has already been changed or cancelled. Please refresh the link or contact the salon. / Ce rendez-vous a déjà été modifié ou annulé. Actualisez le lien ou contactez le salon.",
+          code: error.message,
         }, { status: 409, headers: noStore });
       }
       throw error;
