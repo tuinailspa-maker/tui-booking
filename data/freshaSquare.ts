@@ -1,11 +1,17 @@
 import { createHash } from "node:crypto";
 import { SQUARE_API_VERSION, SQUARE_TEAM_MEMBER_IDS } from "@/data/squareConfig";
+import { buildFreshaSyncMarker, isFreshaSyncMarker } from "@/data/freshaLoopGuard";
 
 const SQUARE_PRODUCTION_URL = "https://connect.squareup.com/v2";
 const SQUARE_SANDBOX_URL = "https://connect.squareupsandbox.com/v2";
-const CANCELLED = new Set(["CANCELLED_BY_CUSTOMER", "CANCELLED_BY_SELLER", "DECLINED", "NO_SHOW"]);
+const INACTIVE = new Set(["CANCELLED_BY_CUSTOMER", "CANCELLED_BY_SELLER", "DECLINED", "NO_SHOW", "COMPLETED"]);
 
-export class FreshaSquareError extends Error {}
+export class FreshaSquareError extends Error {
+  constructor(message: string, readonly status?: number, readonly code?: string) {
+    super(message);
+    this.name = "FreshaSquareError";
+  }
+}
 
 function squareUrl() {
   const environment = process.env.SQUARE_ENVIRONMENT?.trim();
@@ -57,13 +63,68 @@ async function squareRequest<T>(path: string, init: RequestInit = {}): Promise<T
   const result = await response.json().catch(() => ({})) as { errors?: { detail?: string; code?: string }[] } & T;
   if (!response.ok) {
     const detail = result.errors?.map((error) => error.detail || error.code).filter(Boolean).join("; ");
-    throw new FreshaSquareError(detail || `Square API returned HTTP ${response.status}.`);
+    const code = result.errors?.find((error) => error.code)?.code;
+    throw new FreshaSquareError(detail || `Square API returned HTTP ${response.status}.`, response.status, code);
   }
   return result;
 }
 
+type SquareBooking = {
+  id: string;
+  version?: number;
+  status?: string;
+  start_at?: string;
+  seller_note?: string;
+  appointment_segments?: Array<{ duration_minutes?: number; team_member_id?: string }>;
+};
+
+async function getSquareBooking(bookingId: string) {
+  const encodedId = encodeURIComponent(bookingId);
+  const response = await squareRequest<{ booking?: SquareBooking }>(`/bookings/${encodedId}`);
+  return response.booking ?? null;
+}
+
+function idempotencyKey(...parts: string[]) {
+  return `fresha-${createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 48)}`;
+}
+
+function squareTimeRange(startAt: string, durationMinutes: number) {
+  const startMs = Date.parse(startAt);
+  if (!Number.isFinite(startMs) || !Number.isFinite(durationMinutes) || durationMinutes <= 0) {
+    throw new FreshaSquareError("The appointment start time or duration is invalid.");
+  }
+  return { startMs, endMs: startMs + durationMinutes * 60_000 };
+}
+
+async function findBookings(input: {
+  teamMemberId: string;
+  startAt: string;
+  durationMinutes: number;
+}) {
+  const locationId = process.env.SQUARE_LOCATION_ID?.trim();
+  if (!locationId) throw new FreshaSquareError("SQUARE_LOCATION_ID is not configured.");
+  const { startMs, endMs } = squareTimeRange(input.startAt, input.durationMinutes);
+  const params = new URLSearchParams({
+    location_id: locationId,
+    team_member_id: input.teamMemberId,
+    start_at_min: new Date(startMs - 12 * 60 * 60_000).toISOString(),
+    start_at_max: new Date(endMs).toISOString(),
+    limit: "100",
+  });
+  const bookings: SquareBooking[] = [];
+  let cursor: string | undefined;
+  do {
+    if (cursor) params.set("cursor", cursor);
+    const response = await squareRequest<{ bookings?: SquareBooking[]; cursor?: string }>(`/bookings?${params.toString()}`);
+    bookings.push(...(response.bookings ?? []));
+    cursor = response.cursor;
+  } while (cursor);
+  return { bookings, startMs, endMs };
+}
+
 export async function createFreshaSquareBooking(input: {
   eventKey: string;
+  eventType: "BOOKING_CREATED" | "BOOKING_RESCHEDULED";
   technician: string;
   startAt: string;
   durationMinutes: number;
@@ -77,45 +138,29 @@ export async function createFreshaSquareBooking(input: {
   if (!serviceVariationId) throw new FreshaSquareError("SQUARE_FRESHA_BLOCK_SERVICE_VARIATION_ID is not configured.");
 
   const teamMemberId = squareTeamMemberId(input.technician);
-  const startMs = Date.parse(input.startAt);
-  const endMs = startMs + input.durationMinutes * 60_000;
-  const params = new URLSearchParams({
-    location_id: locationId,
-    team_member_id: teamMemberId,
-    start_at_min: new Date(startMs - 12 * 60 * 60_000).toISOString(),
-    start_at_max: new Date(endMs).toISOString(),
-    limit: "100",
+  const { bookings, startMs, endMs } = await findBookings({
+    teamMemberId,
+    startAt: input.startAt,
+    durationMinutes: input.durationMinutes,
   });
-  let cursor: string | undefined;
-  do {
-    if (cursor) params.set("cursor", cursor);
-    const response = await squareRequest<{ bookings?: Array<{
-      id: string;
-      status?: string;
-      start_at?: string;
-      appointment_segments?: Array<{ duration_minutes?: number; team_member_id?: string }>;
-    }>; cursor?: string }>(`/bookings?${params.toString()}`);
-    for (const booking of response.bookings ?? []) {
-      if (booking.status && CANCELLED.has(booking.status)) continue;
-      let segmentStart = booking.start_at ? Date.parse(booking.start_at) : Number.NaN;
-      if (!Number.isFinite(segmentStart)) continue;
-      for (const segment of booking.appointment_segments ?? []) {
-        const segmentEnd = segmentStart + (segment.duration_minutes ?? 0) * 60_000;
-        if (segment.team_member_id === teamMemberId && segmentEnd > startMs && segmentStart < endMs) {
-          return { created: false as const, bookingId: booking.id };
-        }
-        segmentStart = segmentEnd;
+  for (const booking of bookings) {
+    if (!booking.id || (booking.status && INACTIVE.has(booking.status))) continue;
+    let segmentStart = booking.start_at ? Date.parse(booking.start_at) : Number.NaN;
+    if (!Number.isFinite(segmentStart)) continue;
+    for (const segment of booking.appointment_segments ?? []) {
+      const segmentEnd = segmentStart + (segment.duration_minutes ?? 0) * 60_000;
+      if (segment.team_member_id === teamMemberId && segmentEnd > startMs && segmentStart < endMs) {
+        const alreadySynced = isFreshaSyncMarker(booking.seller_note, input.bookingReference, input.eventKey);
+        return { created: false as const, bookingId: alreadySynced ? booking.id : null, occupied: !alreadySynced };
       }
+      segmentStart = segmentEnd;
     }
-    cursor = response.cursor;
-  } while (cursor);
+  }
 
-  const note = `[Fresha Sync] Blocked via email${input.bookingReference ? ` · ${input.bookingReference}` : ""}`;
-  const idempotencyKey = `fresha-${createHash("sha256").update(input.eventKey).digest("hex").slice(0, 40)}`;
   const result = await squareRequest<{ booking?: { id?: string } }>("/bookings", {
     method: "POST",
     body: JSON.stringify({
-      idempotency_key: idempotencyKey,
+      idempotency_key: idempotencyKey(input.eventKey),
       booking: {
         location_id: locationId,
         customer_id: customerId,
@@ -125,9 +170,90 @@ export async function createFreshaSquareBooking(input: {
           service_variation_id: serviceVariationId,
           team_member_id: teamMemberId,
         }],
-        seller_note: note.slice(0, 500),
+        seller_note: buildFreshaSyncMarker(input).slice(0, 500),
       },
     }),
   });
-  return { created: true as const, bookingId: result.booking?.id ?? null };
+  return { created: true as const, bookingId: result.booking?.id ?? null, occupied: false };
+}
+
+export async function cancelFreshaSquareBooking(input: {
+  eventKey: string;
+  bookingReference: string | null;
+  squareBookingId: string | null;
+  technician: string | null;
+  startAt: string | null;
+  durationMinutes: number | null;
+}) {
+  let booking: SquareBooking | null = null;
+  if (input.squareBookingId) {
+    try {
+      booking = await getSquareBooking(input.squareBookingId);
+    } catch (error) {
+      if (!(error instanceof FreshaSquareError) || error.status !== 404) throw error;
+    }
+    if (!booking) return { cancelled: false as const, alreadyMissing: true as const, bookingId: input.squareBookingId };
+    if (!isFreshaSyncMarker(booking.seller_note, input.bookingReference)) {
+      return { cancelled: false as const, alreadyMissing: false as const, notOwned: true as const, bookingId: booking.id };
+    }
+  } else if (input.technician && input.startAt) {
+    const teamMemberId = squareTeamMemberId(input.technician);
+    const { bookings, startMs } = await findBookings({
+      teamMemberId,
+      startAt: input.startAt,
+      durationMinutes: input.durationMinutes ?? 15,
+    });
+    const matching = bookings.filter((candidate) => {
+      if (!candidate.id || (candidate.status && INACTIVE.has(candidate.status))) return false;
+      if (!isFreshaSyncMarker(candidate.seller_note, input.bookingReference)) return false;
+      let segmentStart = candidate.start_at ? Date.parse(candidate.start_at) : Number.NaN;
+      for (const segment of candidate.appointment_segments ?? []) {
+        if (segment.team_member_id === teamMemberId && Math.abs(segmentStart - startMs) <= 60_000) return true;
+        segmentStart += (segment.duration_minutes ?? 0) * 60_000;
+      }
+      return false;
+    });
+    if (matching.length > 1) return { cancelled: false as const, alreadyMissing: false as const, ambiguous: true as const, bookingId: null };
+    booking = matching[0] ?? null;
+    if (!booking) return { cancelled: false as const, alreadyMissing: true as const, bookingId: null };
+  } else {
+    return { cancelled: false as const, alreadyMissing: true as const, bookingId: null };
+  }
+
+  if (!booking || !booking.id) return { cancelled: false as const, alreadyMissing: true as const, bookingId: null };
+  if (booking.status && INACTIVE.has(booking.status)) {
+    return { cancelled: false as const, alreadyMissing: true as const, bookingId: booking.id };
+  }
+
+  if (!Number.isInteger(booking.version) || booking.version! < 1) {
+    throw new FreshaSquareError("Square did not return a valid booking version for cancellation.");
+  }
+  const cancel = (version: number) => squareRequest<{ booking?: SquareBooking }>(`/bookings/${encodeURIComponent(booking!.id!)}/cancel`, {
+    method: "POST",
+    body: JSON.stringify({
+      idempotency_key: idempotencyKey(input.eventKey, booking!.id!, String(version)),
+      booking_version: version,
+    }),
+  });
+
+  try {
+    await cancel(booking.version!);
+  } catch (error) {
+    if (!(error instanceof FreshaSquareError)) throw error;
+    if (error.status === 404) return { cancelled: false as const, alreadyMissing: true as const, bookingId: booking.id };
+    if (error.status !== 409 && error.code !== "VERSION_MISMATCH") throw error;
+    const latest = await getSquareBooking(booking.id);
+    if (!latest) return { cancelled: false as const, alreadyMissing: true as const, bookingId: booking.id };
+    if (!isFreshaSyncMarker(latest.seller_note, input.bookingReference)) {
+      return { cancelled: false as const, alreadyMissing: false as const, notOwned: true as const, bookingId: latest.id };
+    }
+    if (latest.status && INACTIVE.has(latest.status)) {
+      return { cancelled: false as const, alreadyMissing: true as const, bookingId: latest.id };
+    }
+    if (!Number.isInteger(latest.version) || latest.version! < 1) {
+      throw new FreshaSquareError("Square did not return a valid booking version after refresh.");
+    }
+    await cancel(latest.version!);
+  }
+  return { cancelled: true as const, alreadyMissing: false as const, bookingId: booking.id };
 }
