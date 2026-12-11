@@ -29,7 +29,11 @@ export function jsonError(message: string, status: number) {
 }
 
 function matchesRetellSecret(request: Request, secret: string): boolean {
-  const supplied = (request.headers.get("x-retell-webhook-secret") ?? "").trim();
+  const supplied = (
+    request.headers.get("x-retell-webhook-secret")
+    ?? request.headers.get("x-retell-secret")
+    ?? ""
+  ).trim();
   const expectedBytes = Buffer.from(secret);
   const suppliedBytes = Buffer.from(supplied);
   return expectedBytes.length === suppliedBytes.length && timingSafeEqual(expectedBytes, suppliedBytes);
@@ -158,10 +162,37 @@ export function readRequiredLanguage(value: unknown): "vi" | "en" | "fr" {
 }
 
 export function normalizeNorthAmericanPhone(value: unknown): string {
-  if (typeof value !== "string") throw new RetellApiError("customer_phone must be a phone number.", 400);
-  const phone = buildE164("1", value);
-  if (!phone) throw new RetellApiError("customer_phone must be a valid North American phone number.", 400);
-  return phone;
+  if (typeof value !== "string" && typeof value !== "number") {
+    throw new RetellApiError("customer_phone must be a phone number.", 400);
+  }
+
+  const raw = String(value).trim();
+  if (!raw) {
+    throw new RetellApiError("customer_phone must be a valid North American phone number.", 400);
+  }
+
+  const digits = raw.replace(/\D+/g, "");
+  const tenDigits =
+    digits.length === 11 && digits.startsWith("1")
+      ? digits.slice(1)
+      : digits.length === 10
+        ? digits
+        : null;
+
+  const built = buildE164("1", tenDigits ?? raw);
+  const normalizedPhone = built
+    ? built.startsWith("+")
+      ? built
+      : `+${built.replace(/\D+/g, "")}`
+    : tenDigits
+      ? `+1${tenDigits}`
+      : null;
+
+  if (!normalizedPhone || !/^\+1[2-9]\d{9}$/.test(normalizedPhone)) {
+    throw new RetellApiError("customer_phone must be a valid North American phone number.", 400);
+  }
+
+  return normalizedPhone;
 }
 
 export function readCategory(value: unknown): NailServiceCategory {
@@ -283,23 +314,39 @@ type SquareCustomer = { id: string; phone_number?: string; given_name?: string; 
 
 export async function findSquareCustomerByPhone(phone: string): Promise<SquareCustomer | null> {
   const normalizedPhone = normalizeNorthAmericanPhone(phone);
-  let result: { customers?: SquareCustomer[] };
-  try {
-    result = await squareRequest<{ customers?: SquareCustomer[] }>("/customers/search", {
-      method: "POST",
-      body: JSON.stringify({ query: { filter: { phone_number: { exact: normalizedPhone } } }, limit: 20 }),
-    });
-  } catch (error) {
-    if (error instanceof RetellApiError && /^resource not found\.?$/i.test(error.message.trim())) return null;
-    throw error;
-  }
+  const tenDigitPhone = normalizedPhone.slice(2);
+  const candidates = Array.from(new Set([normalizedPhone, tenDigitPhone]));
 
-  for (const customer of result.customers ?? []) {
-    if (!customer.phone_number) continue;
+  for (const exactPhone of candidates) {
+    let result: { customers?: SquareCustomer[] };
     try {
-      if (normalizeNorthAmericanPhone(customer.phone_number) === normalizedPhone) return customer;
-    } catch {
-      // Ignore malformed phone values returned by Square rather than matching them loosely.
+      result = await squareRequest<{ customers?: SquareCustomer[] }>("/customers/search", {
+        method: "POST",
+        body: JSON.stringify({
+          query: {
+            filter: {
+              phone_number: { exact: exactPhone },
+            },
+          },
+          limit: 20,
+        }),
+      });
+    } catch (error) {
+      if (error instanceof RetellApiError && /^resource not found\.?$/i.test(error.message.trim())) {
+        continue;
+      }
+      throw error;
+    }
+
+    for (const customer of result.customers ?? []) {
+      if (!customer.phone_number) continue;
+      try {
+        if (normalizeNorthAmericanPhone(customer.phone_number) === normalizedPhone) {
+          return customer;
+        }
+      } catch {
+        // Bỏ qua số điện thoại không chuẩn Bắc Mỹ trên hồ sơ Square
+      }
     }
   }
 
