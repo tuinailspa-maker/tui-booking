@@ -93,8 +93,10 @@ export async function POST(request: Request) {
     const message = error instanceof Error ? error.message : "Action failed.";
     console.error("Telegram late action failed:", message);
     const translated = message === "NEXT_SLOT_UNAVAILABLE"
-      ? "Next 15-minute slot unavailable / Le prochain créneau de 15 minutes est indisponible."
-      : `Lỗi: ${message}`;
+      ? "+15-minute time is full. Choose another time or book a new appointment. / Le créneau +15 minutes est complet. Choisissez une autre heure ou prenez un nouveau rendez-vous."
+      : ["APPOINTMENT_CHANGED", "APPOINTMENT_INACTIVE"].includes(message)
+        ? "This appointment was already changed or cancelled. / Ce rendez-vous a déjà été modifié ou annulé."
+        : `Action failed: ${message}`;
     await telegram("answerCallbackQuery", { callback_query_id: callback.id, text: translated.slice(0, 200), show_alert: true }).catch(() => undefined);
   }
   return ok();

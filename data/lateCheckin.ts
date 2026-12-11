@@ -13,6 +13,23 @@ export const CANCEL_CALLBACK_PREFIX = "cancel:";
 export const PUSH_15_CALLBACK_PREFIX = "push15:";
 const INACTIVE_STATUSES = ["CANCELLED_BY_CUSTOMER", "CANCELLED_BY_SELLER", "DECLINED", "COMPLETED", "NO_SHOW"];
 
+export class SquareApiError extends Error {
+  constructor(
+    readonly httpStatus: number,
+    readonly path: string,
+    readonly method: string,
+    readonly squareErrors: unknown[],
+  ) {
+    const details = squareErrors.map((item) => {
+      if (!item || typeof item !== "object") return String(item);
+      const error = item as { code?: string; detail?: string };
+      return [error.code, error.detail].filter(Boolean).join(": ");
+    }).filter(Boolean).join("; ");
+    super(details || `Square returned HTTP ${httpStatus}.`);
+    this.name = "SquareApiError";
+  }
+}
+
 export type SquareBooking = {
   id: string;
   version?: number;
@@ -104,8 +121,18 @@ export async function square<T>(path: string, method = "GET", body?: unknown): P
     headers: { Authorization: `Bearer ${process.env.SQUARE_ACCESS_TOKEN}`, "Square-Version": SQUARE_API_VERSION, ...(body ? { "Content-Type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.errors?.map((item: { detail?: string }) => item.detail).filter(Boolean).join("; ") || `Square returned ${response.status}.`);
+  const data = await response.json().catch(() => ({})) as { errors?: unknown[] };
+  if (!response.ok) {
+    const error = new SquareApiError(response.status, path, method, Array.isArray(data.errors) ? data.errors : []);
+    console.error("[v0] Square API request failed", {
+      method,
+      path,
+      httpStatus: error.httpStatus,
+      squareErrors: error.squareErrors,
+      message: error.message,
+    });
+    throw error;
+  }
   return data as T;
 }
 
