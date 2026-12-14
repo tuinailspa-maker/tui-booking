@@ -149,24 +149,28 @@ async function squareRequest<T>(path: string, init: RequestInit = {}): Promise<T
       ...init.headers,
     },
   });
-  const result = await response.json().catch(() => ({})) as { errors?: { detail?: string; code?: string }[] } & T;
+  const result = await response.json().catch(() => ({})) as { errors?: { detail?: string; code?: string; category?: string; field?: string }[] } & T;
   if (!response.ok) {
-    const detail = result.errors?.map((error) => error.detail || error.code).filter(Boolean).join("; ");
-    const code = result.errors?.find((error) => error.code)?.code;
+    const errors = result.errors?.map((error) => ({ category: error.category ?? null, code: error.code ?? null, field: error.field ?? null, detail: error.detail?.slice(0, 300) ?? null })) ?? [];
+    const detail = errors.map((error) => `${error.detail || error.code}${error.field ? ` (field: ${error.field})` : ""}`).filter(Boolean).join("; ");
+    const code = errors.find((error) => error.code)?.code ?? undefined;
+    const emptyField = errors.some((error) => error.code === "MISSING_REQUIRED_PARAMETER" && !error.field);
     logSquare("square_api_error", {
       method,
       path: logPath,
       status: response.status,
       environment: process.env.SQUARE_ENVIRONMENT?.trim(),
       ms: Date.now() - started,
-      errors: result.errors?.map((error) => ({ code: error.code, detail: error.detail?.slice(0, 300) })),
+      errors,
       hint: response.status === 401
-        ? "SQUARE_ACCESS_TOKEN is invalid, expired, or belongs to the other SQUARE_ENVIRONMENT."
+        ? "SQUARE_ACCESS_TOKEN is invalid, revoked, expired, or belongs to the other SQUARE_ENVIRONMENT. Generate a new production access token in the Square Developer Dashboard."
         : response.status === 403
           ? "The Square token lacks APPOINTMENTS_READ/APPOINTMENTS_WRITE (or APPOINTMENTS_ALL_*) permissions."
           : response.status === 404
             ? "Check SQUARE_LOCATION_ID, team member IDs, and the block customer/service variation IDs for this Square account."
-            : undefined,
+            : emptyField
+              ? "Square rejected a segment without naming the field: usually a stale service_variation_version, a variation not bookable at this location, or a team member not assigned to that service."
+              : undefined,
     });
     throw new FreshaSquareError(detail || `Square API returned HTTP ${response.status}.`, response.status, code);
   }
@@ -338,10 +342,10 @@ async function bookableVariations(): Promise<CatalogVariation[] | null> {
 const variationVersionCache = new Map<string, { version: number; fetchedAt: number }>();
 
 /** Square requires service_variation_version on every booking segment; resolve it from the catalog when unknown. */
-async function resolveServiceVariationVersion(serviceVariationId: string): Promise<{ version: number | null; source: "provided" | "catalog_search" | "catalog_object" | "unresolved" }> {
+async function resolveServiceVariationVersion(serviceVariationId: string, fresh = false): Promise<{ version: number | null; source: "provided" | "catalog_search" | "catalog_object" | "unresolved" }> {
   const cached = variationVersionCache.get(serviceVariationId);
-  if (cached && Date.now() - cached.fetchedAt < CATALOG_TTL_MS) return { version: cached.version, source: "catalog_object" };
-  const fromSearch = (await bookableVariations())?.find((variation) => variation.id === serviceVariationId)?.version ?? null;
+  if (!fresh && cached && Date.now() - cached.fetchedAt < CATALOG_TTL_MS) return { version: cached.version, source: "catalog_object" };
+  const fromSearch = fresh ? null : (await bookableVariations())?.find((variation) => variation.id === serviceVariationId)?.version ?? null;
   if (fromSearch !== null) return { version: fromSearch, source: "catalog_search" };
   try {
     const data = await squareRequest<{ object?: { type?: string; version?: number; is_deleted?: boolean } }>(`/catalog/object/${encodeURIComponent(serviceVariationId)}`);
@@ -481,7 +485,7 @@ export async function createFreshaSquareBooking(input: {
   const createBooking = async (customerId: string, serviceVariationId: string, knownVersion: number | null, attempt: "enriched" | "fallback") => {
     const resolved = Number.isInteger(knownVersion) && knownVersion! > 0
       ? { version: knownVersion, source: "provided" as const }
-      : await resolveServiceVariationVersion(serviceVariationId);
+      : await resolveServiceVariationVersion(serviceVariationId, attempt === "fallback");
     const booking: BookingPayload = {
       location_id: locationId,
       customer_id: customerId,
@@ -537,7 +541,9 @@ export async function createFreshaSquareBooking(input: {
   } catch (error) {
     const usedEnrichment = customerId !== blockCustomerId || serviceVariationId !== blockServiceVariationId;
     const retryable = error instanceof FreshaSquareError && (error.status === 400 || error.status === 404 || error.status === 409 || error.status === 422);
-    if (!usedEnrichment || !retryable) throw error;
+    // Without enrichment, a 400 can still come from a cached service_variation_version; retry once with a fresh catalog version.
+    const staleVersionSuspected = error instanceof FreshaSquareError && error.status === 400;
+    if (!retryable || (!usedEnrichment && !staleVersionSuspected)) throw error;
     // The real customer/service was rejected; still block the slot with the configured fallbacks.
     logSquare("create_booking_enriched_rejected_retrying_with_fallback", {
       eventKey: input.eventKey.slice(0, 48),
