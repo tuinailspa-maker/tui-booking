@@ -61,7 +61,15 @@ function normalizePhone(value: string) {
 }
 
 function cleanName(value: string) {
-  return value.replace(/[\s,.;:!?·•|"“”()]+$/u, "").replace(/^[\s,.;:·•|"“”()-]+/u, "").replace(/\s+/g, " ").trim();
+  let name = value.replace(/[\s,.;:!?·•|"“”(]+$/u, "").replace(/^[\s,.;:·•|"“”)-]+/u, "").replace(/\s+/g, " ").trim();
+  // "Over 3 Weeks (Refill)" keeps its closing parenthesis; only a dangling one is trimmed.
+  while (name.endsWith(")") && (name.match(/\)/g)?.length ?? 0) > (name.match(/\(/g)?.length ?? 0)) {
+    name = name.slice(0, -1).replace(/[\s,.;:!?·•|"“”(]+$/u, "").trim();
+  }
+  while (name.startsWith("(") && (name.match(/\(/g)?.length ?? 0) > (name.match(/\)/g)?.length ?? 0)) {
+    name = name.slice(1).trim();
+  }
+  return name;
 }
 
 function validCustomerName(value: string, technicians: string[]) {
