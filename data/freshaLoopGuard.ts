@@ -12,6 +12,25 @@ export function buildFreshaSyncMarker(input: {
   return `${FRESHA_SYNC_MARKER} source=email event=${input.eventType}${reference} event_id=${id}`;
 }
 
+/**
+ * Human-readable note for the counter on line 1, machine marker (ref=/event_id=) on line 2
+ * so isFreshaSyncMarker keeps recognising the block for dedupe, cancellation and loop guards.
+ */
+export function buildFreshaSellerNote(input: {
+  eventType: FreshaEventType;
+  bookingReference: string | null;
+  eventKey: string;
+  serviceNames: string[];
+  fallbackCustomerName?: string | null;
+}) {
+  const reference = input.bookingReference?.replace(/[^A-Z0-9_-]/gi, "").slice(0, 40) || "N/A";
+  const services = input.serviceNames.map((name) => name.replace(/[\r\n|]+/g, " ").trim()).filter(Boolean).join(", ").slice(0, 220) || "Không rõ";
+  const summary = `${FRESHA_SYNC_MARKER} Ref: ${reference} | Dịch vụ: ${services} | Nguồn: Fresha (Thanh toán tại quầy)`;
+  const guest = input.fallbackCustomerName ? ` | Khách: ${input.fallbackCustomerName.replace(/[\r\n|]+/g, " ").slice(0, 60)}` : "";
+  const marker = buildFreshaSyncMarker(input).slice(FRESHA_SYNC_MARKER.length + 1);
+  return `${summary.slice(0, 380)}${guest}\n${marker}`.slice(0, 500);
+}
+
 export function isFreshaSyncMarker(value: unknown, bookingReference?: string | null, eventKey?: string) {
   if (typeof value !== "string" || !value.includes(FRESHA_SYNC_MARKER)) return false;
   if (bookingReference) {

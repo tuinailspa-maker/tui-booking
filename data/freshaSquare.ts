@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { SQUARE_API_VERSION, SQUARE_TEAM_MEMBER_IDS } from "@/data/squareConfig";
-import { buildFreshaSyncMarker, isFreshaSyncMarker } from "@/data/freshaLoopGuard";
+import { buildFreshaSellerNote, isFreshaSyncMarker } from "@/data/freshaLoopGuard";
+import { maskContact, maskName, type FreshaCustomer, type FreshaService } from "@/data/freshaBookingDetails";
 
 const SQUARE_PRODUCTION_URL = "https://connect.squareup.com/v2";
 const SQUARE_SANDBOX_URL = "https://connect.squareupsandbox.com/v2";
@@ -233,6 +234,129 @@ async function findBookings(input: {
   return { bookings, startMs, endMs };
 }
 
+export type FreshaCustomerSource = "square_existing_email" | "square_existing_phone" | "square_created" | "fallback_hidden" | "fallback_no_contact" | "fallback_error";
+
+/**
+ * Finds a Square customer by exact email, then phone; creates one when Fresha shared contact details.
+ * Never throws: any problem falls back to SQUARE_FRESHA_BLOCK_CUSTOMER_ID so the slot still gets blocked.
+ */
+export async function resolveFreshaSquareCustomer(input: { customer: FreshaCustomer; fallbackCustomerId: string }): Promise<{ customerId: string; source: FreshaCustomerSource }> {
+  const { customer, fallbackCustomerId } = input;
+  const masked = { name: maskName(customer.name), phone: maskContact(customer.phone), email: maskContact(customer.email) };
+  if (!customer.email && !customer.phone) {
+    const source = customer.hidden ? "fallback_hidden" : "fallback_no_contact";
+    logSquare("customer_fallback", { ...masked, source, customerId: maskId(fallbackCustomerId) });
+    return { customerId: fallbackCustomerId, source };
+  }
+  try {
+    const search = async (filter: Record<string, unknown>) => {
+      const data = await squareRequest<{ customers?: { id?: string }[] }>("/customers/search", {
+        method: "POST",
+        body: JSON.stringify({ limit: 1, query: { filter } }),
+      });
+      return data.customers?.find((entry) => entry.id)?.id ?? null;
+    };
+    if (customer.email) {
+      const id = await search({ email_address: { exact: customer.email } });
+      if (id) {
+        logSquare("customer_found", { ...masked, by: "email", customerId: maskId(id) });
+        return { customerId: id, source: "square_existing_email" };
+      }
+    }
+    if (customer.phone) {
+      const id = await search({ phone_number: { exact: customer.phone } });
+      if (id) {
+        logSquare("customer_found", { ...masked, by: "phone", customerId: maskId(id) });
+        return { customerId: id, source: "square_existing_phone" };
+      }
+    }
+    const [givenName, ...rest] = (customer.name ?? "").split(" ").filter(Boolean);
+    const created = await squareRequest<{ customer?: { id?: string } }>("/customers", {
+      method: "POST",
+      body: JSON.stringify({
+        idempotency_key: idempotencyKey("customer", customer.email ?? "", customer.phone ?? ""),
+        ...(givenName ? { given_name: givenName } : {}),
+        ...(rest.length ? { family_name: rest.join(" ") } : {}),
+        ...(customer.email ? { email_address: customer.email } : {}),
+        ...(customer.phone ? { phone_number: customer.phone } : {}),
+        reference_id: "fresha",
+        note: "Created by Fresha email sync",
+      }),
+    });
+    if (!created.customer?.id) throw new FreshaSquareError("Square did not return a customer id.");
+    logSquare("customer_created", { ...masked, customerId: maskId(created.customer.id) });
+    return { customerId: created.customer.id, source: "square_created" };
+  } catch (error) {
+    logSquare("customer_fallback", { ...masked, source: "fallback_error", customerId: maskId(fallbackCustomerId), error: error instanceof Error ? error.message.slice(0, 300) : String(error) });
+    return { customerId: fallbackCustomerId, source: "fallback_error" };
+  }
+}
+
+type CatalogVariation = { id: string; version: number | null; itemName: string; variationName: string; teamMemberIds: string[] | null };
+const CATALOG_TTL_MS = 10 * 60_000;
+let catalogCache: { fetchedAt: number; variations: CatalogVariation[] } | null = null;
+
+async function bookableVariations(): Promise<CatalogVariation[] | null> {
+  if (catalogCache && Date.now() - catalogCache.fetchedAt < CATALOG_TTL_MS) return catalogCache.variations;
+  try {
+    const variations: CatalogVariation[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const data = await squareRequest<{
+        items?: { item_data?: { name?: string; variations?: { id?: string; version?: number; is_deleted?: boolean; item_variation_data?: { name?: string; available_for_booking?: boolean; team_member_ids?: string[] } }[] } }[];
+        cursor?: string;
+      }>("/catalog/search-catalog-items", {
+        method: "POST",
+        body: JSON.stringify({ product_types: ["APPOINTMENTS_SERVICE"], limit: 100, ...(cursor ? { cursor } : {}) }),
+      });
+      for (const item of data.items ?? []) {
+        for (const variation of item.item_data?.variations ?? []) {
+          const details = variation.item_variation_data;
+          if (!variation.id || variation.is_deleted || details?.available_for_booking === false) continue;
+          variations.push({
+            id: variation.id,
+            version: Number.isInteger(variation.version) ? variation.version! : null,
+            itemName: item.item_data?.name ?? "",
+            variationName: details?.name ?? "",
+            teamMemberIds: details?.team_member_ids ?? null,
+          });
+        }
+      }
+      cursor = data.cursor;
+      pages += 1;
+    } while (cursor && pages < 10);
+    catalogCache = { fetchedAt: Date.now(), variations };
+    logSquare("catalog_services_fetched", { count: variations.length });
+    return variations;
+  } catch (error) {
+    logSquare("catalog_services_fetch_failed", { error: error instanceof Error ? error.message.slice(0, 300) : String(error) });
+    return catalogCache?.variations ?? null;
+  }
+}
+
+/** Exact (accent/case-insensitive) match of a Fresha service name to a bookable Square variation this technician can perform. */
+export async function matchFreshaServiceVariation(serviceName: string | null, teamMemberId: string) {
+  if (!serviceName) return null;
+  const variations = await bookableVariations();
+  if (!variations) return null;
+  const wanted = normalizeTechnicianName(serviceName);
+  const byFullName = variations.filter((variation) => normalizeTechnicianName(`${variation.itemName} ${variation.variationName}`) === wanted);
+  const byItem = variations.filter((variation) => normalizeTechnicianName(variation.itemName) === wanted);
+  const byVariation = variations.filter((variation) => normalizeTechnicianName(variation.variationName) === wanted);
+  const candidates = byFullName.length ? byFullName : byItem.length ? byItem : byVariation;
+  const allowed = candidates.filter((variation) => !variation.teamMemberIds?.length || variation.teamMemberIds.includes(teamMemberId));
+  const match = allowed.length === 1 ? allowed[0] : allowed.length > 1 ? allowed.find((variation) => /^regular$/i.test(variation.variationName)) ?? null : null;
+  logSquare(match ? "service_variation_matched" : "service_variation_unmatched", {
+    serviceName,
+    candidates: candidates.length,
+    allowedForTechnician: allowed.length,
+    serviceVariationId: maskId(match?.id),
+    matchedName: match ? `${match.itemName}${match.variationName ? ` / ${match.variationName}` : ""}` : null,
+  });
+  return match;
+}
+
 export async function createFreshaSquareBooking(input: {
   eventKey: string;
   eventType: "BOOKING_CREATED" | "BOOKING_RESCHEDULED";
@@ -240,13 +364,15 @@ export async function createFreshaSquareBooking(input: {
   startAt: string;
   durationMinutes: number;
   bookingReference: string | null;
+  customer?: FreshaCustomer;
+  services?: FreshaService[];
 }) {
   const locationId = process.env.SQUARE_LOCATION_ID?.trim();
-  const customerId = process.env.SQUARE_FRESHA_BLOCK_CUSTOMER_ID?.trim();
-  const serviceVariationId = process.env.SQUARE_FRESHA_BLOCK_SERVICE_VARIATION_ID?.trim();
+  const blockCustomerId = process.env.SQUARE_FRESHA_BLOCK_CUSTOMER_ID?.trim();
+  const blockServiceVariationId = process.env.SQUARE_FRESHA_BLOCK_SERVICE_VARIATION_ID?.trim();
   if (!locationId) throw new FreshaSquareError("SQUARE_LOCATION_ID is not configured.");
-  if (!customerId) throw new FreshaSquareError("SQUARE_FRESHA_BLOCK_CUSTOMER_ID is not configured.");
-  if (!serviceVariationId) throw new FreshaSquareError("SQUARE_FRESHA_BLOCK_SERVICE_VARIATION_ID is not configured.");
+  if (!blockCustomerId) throw new FreshaSquareError("SQUARE_FRESHA_BLOCK_CUSTOMER_ID is not configured.");
+  if (!blockServiceVariationId) throw new FreshaSquareError("SQUARE_FRESHA_BLOCK_SERVICE_VARIATION_ID is not configured.");
   logSquare("create_block_started", {
     eventKey: input.eventKey.slice(0, 48),
     eventType: input.eventType,
@@ -255,8 +381,10 @@ export async function createFreshaSquareBooking(input: {
     durationMinutes: input.durationMinutes,
     environment: process.env.SQUARE_ENVIRONMENT?.trim(),
     locationId: maskId(locationId),
-    customerId: maskId(customerId),
-    serviceVariationId: maskId(serviceVariationId),
+    blockCustomerId: maskId(blockCustomerId),
+    blockServiceVariationId: maskId(blockServiceVariationId),
+    services: input.services?.map((service) => service.name) ?? [],
+    customer: { name: maskName(input.customer?.name ?? null), hidden: input.customer?.hidden ?? null },
   });
 
   const teamMemberId = await squareTeamMemberId(input.technician);
@@ -289,32 +417,84 @@ export async function createFreshaSquareBooking(input: {
     }
   }
 
-  const result = await squareRequest<{ booking?: { id?: string } }>("/bookings", {
-    method: "POST",
-    body: JSON.stringify({
-      idempotency_key: idempotencyKey(input.eventKey),
-      booking: {
-        location_id: locationId,
-        customer_id: customerId,
-        start_at: input.startAt,
-        appointment_segments: [{
-          duration_minutes: input.durationMinutes,
-          service_variation_id: serviceVariationId,
-          team_member_id: teamMemberId,
-        }],
-        seller_note: buildFreshaSyncMarker(input).slice(0, 500),
-      },
-    }),
+  const customer = input.customer ?? { name: null, phone: null, email: null, hidden: false };
+  const services = input.services ?? [];
+  const resolvedCustomer = await resolveFreshaSquareCustomer({ customer, fallbackCustomerId: blockCustomerId });
+  // A single Fresha service maps to one Square variation; multi-service visits keep the generic block variation.
+  const matchedService = services.length === 1 ? await matchFreshaServiceVariation(services[0].name, teamMemberId) : null;
+  const usesFallbackCustomer = resolvedCustomer.source.startsWith("fallback");
+  const sellerNote = buildFreshaSellerNote({
+    eventType: input.eventType,
+    bookingReference: input.bookingReference,
+    eventKey: input.eventKey,
+    serviceNames: services.map((service) => service.name),
+    fallbackCustomerName: usesFallbackCustomer ? customer.name : null,
   });
+
+  const createBooking = (customerId: string, serviceVariationId: string, serviceVariationVersion: number | null) =>
+    squareRequest<{ booking?: { id?: string } }>("/bookings", {
+      method: "POST",
+      body: JSON.stringify({
+        idempotency_key: idempotencyKey(input.eventKey, customerId, serviceVariationId),
+        booking: {
+          location_id: locationId,
+          customer_id: customerId,
+          start_at: input.startAt,
+          appointment_segments: [{
+            duration_minutes: input.durationMinutes,
+            service_variation_id: serviceVariationId,
+            ...(serviceVariationVersion !== null ? { service_variation_version: serviceVariationVersion } : {}),
+            team_member_id: teamMemberId,
+          }],
+          seller_note: sellerNote,
+        },
+      }),
+    });
+
+  let customerId = resolvedCustomer.customerId;
+  let customerSource: FreshaCustomerSource = resolvedCustomer.source;
+  let serviceVariationId = matchedService?.id ?? blockServiceVariationId;
+  let result: { booking?: { id?: string } };
+  try {
+    result = await createBooking(customerId, serviceVariationId, matchedService?.version ?? null);
+  } catch (error) {
+    const usedEnrichment = customerId !== blockCustomerId || serviceVariationId !== blockServiceVariationId;
+    const retryable = error instanceof FreshaSquareError && (error.status === 400 || error.status === 404 || error.status === 409 || error.status === 422);
+    if (!usedEnrichment || !retryable) throw error;
+    // The real customer/service was rejected; still block the slot with the configured fallbacks.
+    logSquare("create_booking_enriched_rejected_retrying_with_fallback", {
+      eventKey: input.eventKey.slice(0, 48),
+      status: (error as FreshaSquareError).status ?? null,
+      code: (error as FreshaSquareError).code ?? null,
+      error: (error as Error).message.slice(0, 300),
+      customerId: maskId(customerId),
+      serviceVariationId: maskId(serviceVariationId),
+    });
+    customerId = blockCustomerId;
+    customerSource = "fallback_error";
+    serviceVariationId = blockServiceVariationId;
+    result = await createBooking(customerId, serviceVariationId, null);
+  }
   logSquare("create_block_succeeded", {
     eventKey: input.eventKey.slice(0, 48),
     squareBookingId: result.booking?.id ?? null,
     technician: input.technician,
     startAt: input.startAt,
     durationMinutes: input.durationMinutes,
+    customerId: maskId(customerId),
+    customerSource,
+    serviceVariationId: maskId(serviceVariationId),
+    serviceMatched: serviceVariationId !== blockServiceVariationId,
   });
   if (!result.booking?.id) logSquare("create_block_missing_id", { eventKey: input.eventKey.slice(0, 48) });
-  return { created: true as const, bookingId: result.booking?.id ?? null, occupied: false };
+  return {
+    created: true as const,
+    bookingId: result.booking?.id ?? null,
+    occupied: false,
+    squareCustomerId: customerId,
+    squareCustomerSource: customerSource,
+    sellerNote,
+  };
 }
 
 export async function cancelFreshaSquareBooking(input: {
