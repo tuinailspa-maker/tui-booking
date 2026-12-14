@@ -19,7 +19,8 @@ export type FreshaParseDiagnostics = {
   timeCandidates: number;
   slotsWithTime: number;
   yearInferred: boolean;
-  durationSource: "range" | "explicit" | "inherited" | "none";
+  durationSource: "range" | "explicit" | "inherited" | "services" | "default" | "none";
+  relativeDate: "today" | "tomorrow" | null;
   technicianSource: "context" | "mention" | "none";
   sectionMode: "labels" | "from_to" | "sequence" | "single";
   missing: string[];
@@ -37,7 +38,15 @@ export type ParsedFreshaEvent = {
 };
 
 type Language = "en" | "fr";
-type CalendarDate = { year: number; month: number; day: number; index: number; endIndex: number; yearInferred: boolean };
+type CalendarDate = {
+  year: number;
+  month: number;
+  day: number;
+  index: number;
+  endIndex: number;
+  yearInferred: boolean;
+  relative?: "today" | "tomorrow";
+};
 type ClockTime = { hour: number; minute: number; index: number; endIndex: number };
 type Duration = { minutes: number; index: number; endIndex: number };
 type Slot = {
@@ -236,8 +245,34 @@ function inferYear(month: number, day: number, now: Date) {
   return now.getUTCFullYear();
 }
 
-function collectDates(text: string, language: Language, now: Date): CalendarDate[] {
+function localCalendarDay(now: Date, timeZone: string, offsetDays: number) {
+  let parts: Record<string, number>;
+  try {
+    parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" })
+        .formatToParts(now)
+        .map((part) => [part.type, Number(part.value)]),
+    );
+  } catch {
+    return null;
+  }
+  const shifted = new Date(Date.UTC(parts.year, parts.month - 1, parts.day + offsetDays));
+  return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth(), day: shifted.getUTCDate() };
+}
+
+const RELATIVE_DATE = /\b(today|tonight|tomorrow|aujourd['’ ]?hui|ce soir|demain)\b/gi;
+
+function collectDates(text: string, language: Language, now: Date, timeZone: string = DEFAULT_TIME_ZONE): CalendarDate[] {
   const found: CalendarDate[] = [];
+  // Fresha's notification emails often say "Today, 1:15 PM" / "Demain à 13 h 15" instead of a calendar date.
+  // The day is resolved in the spa time zone, not UTC, so late-evening emails are not shifted a day.
+  for (const match of text.matchAll(RELATIVE_DATE)) {
+    const relative = /^(?:tomorrow|demain)$/i.test(match[1]) ? "tomorrow" as const : "today" as const;
+    const resolved = localCalendarDay(now, timeZone, relative === "tomorrow" ? 1 : 0);
+    if (!resolved) continue;
+    const index = match.index ?? 0;
+    found.push({ ...resolved, index, endIndex: index + match[0].length, yearInferred: false, relative });
+  }
   const add = (match: RegExpMatchArray, year: number | null, month: number | undefined, day: number) => {
     if (month === undefined || !Number.isInteger(month) || month < 0 || month > 11) return;
     const resolvedYear = year ?? inferYear(month, day, now);
@@ -367,7 +402,7 @@ function localDateTimeToIso(date: CalendarDate, time: ClockTime, timeZone: strin
 }
 
 function buildSlots(text: string, language: Language, timeZone: string, now: Date) {
-  const dates = collectDates(text, language, now);
+  const dates = collectDates(text, language, now, timeZone);
   const times = collectTimes(text);
   const durations = collectDurations(text, times);
   const slots: Slot[] = [];
@@ -395,6 +430,11 @@ function buildSlots(text: string, language: Language, timeZone: string, now: Dat
     slots.push({ date, start, durationMinutes, durationSource, startIso: start ? localDateTimeToIso(date, start, timeZone) : null });
   });
   return { slots, dates, times };
+}
+
+function defaultDurationMinutes() {
+  const configured = Number(process.env.FRESHA_DEFAULT_DURATION_MINUTES);
+  return Number.isInteger(configured) && configured >= 5 && configured <= 12 * 60 ? configured : 30;
 }
 
 function configuredTechnicians() {
@@ -577,18 +617,30 @@ export function parseFreshaEmail(
     yearInferred: false,
     durationSource: "none",
     technicianSource: "none",
+    relativeDate: dates.find((date) => date.relative)?.relative ?? null,
     sectionMode: "single",
     missing: [],
   };
+  const servicesTotal = details.services.reduce((total, service) => total + (service.durationMinutes ?? 0), 0);
   const finish = (appointment: AppointmentSnapshot, oldAppointment: AppointmentSnapshot, primary: SnapshotResult): ParsedFreshaEvent => {
     diagnostics.yearInferred = primary.yearInferred;
     diagnostics.durationSource = primary.snapshot.durationMinutes === null ? "none" : primary.durationSource === "none" ? "inherited" : primary.durationSource;
     diagnostics.technicianSource = primary.technicianSource;
+    if (appointment.startAt && !appointment.durationMinutes) {
+      if (servicesTotal >= 5 && servicesTotal <= 12 * 60) {
+        appointment.durationMinutes = servicesTotal;
+        diagnostics.durationSource = "services";
+      } else if (eventType === "BOOKING_CREATED") {
+        // Reschedules keep the stored duration (handled by the route); only new bookings fall back to a default.
+        appointment.durationMinutes = defaultDurationMinutes();
+        diagnostics.durationSource = "default";
+      }
+    }
     if (!appointment.technician) diagnostics.missing.push(`technician (expected one of: ${configuredTechnicians().join(", ")})`);
     if (!dates.length) diagnostics.missing.push("date");
     if (!times.length) diagnostics.missing.push("time");
     if (dates.length && times.length && !appointment.startAt) diagnostics.missing.push("start_at (date/time could not be combined or converted in the spa time zone)");
-    if (!appointment.durationMinutes) diagnostics.missing.push("duration (no time range like 12:15 - 12:30 and no explicit duration)");
+    if (!appointment.durationMinutes) diagnostics.missing.push("duration (no time range like 12:15 - 12:30, no explicit duration, no service durations, and no stored duration to inherit)");
     return {
       eventType,
       bookingReference: reference,
