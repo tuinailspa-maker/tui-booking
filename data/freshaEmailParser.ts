@@ -1,9 +1,4 @@
-import { decodeEncodedWords, decodeMimeEmail, decodeQuotedPrintable, looksQuotedPrintable } from "@/data/freshaMime";
-
 export type FreshaEventType = "BOOKING_CREATED" | "BOOKING_RESCHEDULED" | "BOOKING_CANCELLED";
-export type FreshaEventLabel = "created" | "rescheduled" | "cancelled";
-
-export const DEFAULT_DURATION_MINUTES = 60;
 
 export type AppointmentSnapshot = {
   technician: string | null;
@@ -205,8 +200,6 @@ function collectDates(text: string, language: Language, now: Date): CalendarDate
     if (month === undefined) continue;
     add(match, match[3] ? Number(match[3]) : null, month, Number(match[1]));
   }
-  return dates.sort((left, right) => left.index - right.index);
-}
 
   found.sort((left, right) => left.index - right.index || (right.endIndex - right.index) - (left.endIndex - left.index));
   const result: CalendarDate[] = [];
@@ -243,14 +236,7 @@ function collectTimes(text: string): ClockTime[] {
     if (previous && time.index < previous.endIndex) continue;
     result.push(time);
   }
-  return result.sort((left, right) => left.index - right.index);
-}
-
-function ignoredDurationContext(text: string, index: number, endIndex: number) {
-  const before = text.slice(Math.max(0, index - 30), index);
-  const after = text.slice(endIndex, endIndex + 20);
-  return /(?:within|before|prior to|notice|up to|at least|less than|more than|reminder|in|every)\s*$/i.test(before)
-    || /^\s*(?:before|prior|notice|in advance|ahead|late|early|ago|grace|of notice)/i.test(after);
+  return result;
 }
 
 function overlaps(start: number, end: number, spans: { index: number; endIndex: number }[]) {
@@ -347,14 +333,22 @@ function buildSlots(text: string, language: Language, timeZone: string, now: Dat
 
 function configuredTechnicians() {
   const configured = process.env.FRESHA_TECHNICIAN_NAMES?.split(",").map((name) => name.trim()).filter(Boolean);
-  return configured?.length ? configured : ["Nana", "Jenny", "Melika"];
+  return configured?.length ? configured : DEFAULT_TECHNICIANS;
 }
+
+const DEFAULT_TECHNICIANS = ["Nana", "Jenny", "Melika", "Option 1", "Option 2"];
 
 function technicianMentions(text: string) {
   const matches: { name: string; index: number; contextual: boolean }[] = [];
   for (const name of configuredTechnicians()) {
-    const escaped = normalizeForMatching(name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const matcher = new RegExp(`(^|[^\\p{L}])(${escaped})(?=$|[^\\p{L}])`, "giu");
+    // Spaces in names like "Option 1" also match "OPTION  1", "Option-1", "Option\u00a01".
+    const escaped = normalizeForMatching(name)
+      .split(/[\s\-_]+/)
+      .filter(Boolean)
+      .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("[\\s\\u00a0\\-_]+");
+    // Letters and digits on either side reject "Option 12" or "Option 1a" matching "Option 1".
+    const matcher = new RegExp(`(^|[^\\p{L}\\p{N}])(${escaped})(?=$|[^\\p{L}\\p{N}])`, "giu");
     for (const match of text.matchAll(matcher)) {
       const index = (match.index ?? 0) + match[1].length;
       const before = text.slice(Math.max(0, index - 40), index);
@@ -550,41 +544,4 @@ export function parseFreshaEmail(
     eventType === "BOOKING_CANCELLED" ? { ...appointment } : { technician: null, startAt: null, durationMinutes: null },
     primary,
   );
-}
-
-export function parseFreshaEmail(input: { subject?: string; text?: string; html?: string; raw?: string }, timeZone: string): ParsedFreshaEvent {
-  const candidates: Candidate[] = [];
-  const push = (source: string, value: string | undefined, kind: "text" | "html" | "auto") => {
-    if (!value?.trim()) return;
-    const prepared = prepareBody(value, kind);
-    if (prepared.body && !candidates.some((candidate) => candidate.body === prepared.body)) candidates.push({ source, ...prepared });
-  };
-
-  const mimeSources = [input.raw, input.text].filter((value): value is string => Boolean(value?.trim()));
-  let mimeSubject = "";
-  let rawWasMime = false;
-  for (const value of mimeSources) {
-    const mime = decodeMimeEmail(value);
-    if (!mime.isMime) continue;
-    rawWasMime = value === input.raw;
-    mimeSubject = [mime.subject, ...mime.innerSubjects].filter(Boolean).join("\n");
-    push("mime:text/plain", mime.textParts.join("\n\n"), "auto");
-    push("mime:text/html", mime.htmlParts.join("\n"), "html");
-    break;
-  }
-  push("text", input.text, "auto");
-  push("html", input.html, "html");
-  if (!rawWasMime) push("raw", input.raw, "auto");
-
-  const subjectParts = [decodeEncodedWords(input.subject?.trim() ?? ""), ...mimeSubject.split("\n")].map((part) => part.trim()).filter(Boolean);
-  const subject = normalizeUnicode([...new Set(subjectParts)].join("\n"));
-  if (!candidates.length) candidates.push({ source: "subject-only", body: "", links: [], forwardedSubjects: [] });
-
-  let best: ReturnType<typeof parseCandidate> | null = null;
-  for (const candidate of candidates) {
-    const parsed = parseCandidate(subject, candidate, timeZone);
-    if (!best || parsed.score > best.score) best = parsed;
-  }
-  best!.result.diagnostics.candidatesTried = candidates.length;
-  return best!.result;
 }

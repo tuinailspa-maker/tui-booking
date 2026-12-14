@@ -30,34 +30,106 @@ function squareUrl() {
   return environment === "sandbox" ? SQUARE_SANDBOX_URL : SQUARE_PRODUCTION_URL;
 }
 
-function squareTeamMap(): Record<string, string> {
-  const mapping: Record<string, string> = { ...SQUARE_TEAM_MEMBER_IDS };
+/** "OPTION 1", "Option-1", "option  1" all normalize to "option 1". */
+export function normalizeTechnicianName(value: string) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+function envTeamMap(): Record<string, string> {
+  const mapping: Record<string, string> = {};
   const raw = process.env.SQUARE_TEAM_MAP_JSON;
-  if (raw) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      throw new FreshaSquareError("SQUARE_TEAM_MAP_JSON must be valid JSON.");
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new FreshaSquareError("SQUARE_TEAM_MAP_JSON must be a JSON object of technician names to Square team member IDs.");
-    for (const [name, id] of Object.entries(parsed)) {
-      if (typeof id !== "string" || !id.trim()) throw new FreshaSquareError(`Square team member mapping for ${name} must be a non-empty string.`);
-      mapping[name] = id.trim();
-    }
+  if (!raw) return mapping;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new FreshaSquareError("SQUARE_TEAM_MAP_JSON must be valid JSON.");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new FreshaSquareError("SQUARE_TEAM_MAP_JSON must be a JSON object of technician names to Square team member IDs.");
+  for (const [name, id] of Object.entries(parsed)) {
+    if (typeof id !== "string" || !id.trim()) throw new FreshaSquareError(`Square team member mapping for ${name} must be a non-empty string.`);
+    mapping[normalizeTechnicianName(name)] = id.trim();
   }
   return mapping;
 }
 
-export function squareTeamMemberId(technician: string) {
-  const mapping = squareTeamMap();
-  const key = Object.keys(mapping).find((name) => name.toLowerCase() === technician.toLowerCase());
-  if (!key) {
-    logSquare("team_member_unmapped", { technician, knownTechnicians: Object.keys(mapping) });
+type LiveTeamMember = { id: string; fullName: string; givenName: string };
+const LIVE_TEAM_TTL_MS = 5 * 60_000;
+let liveTeamCache: { locationId: string; fetchedAt: number; members: LiveTeamMember[] } | null = null;
+
+/** ACTIVE Square team members at SQUARE_LOCATION_ID, cached briefly. Returns null when Square is unreachable. */
+async function liveTeamMembers(): Promise<LiveTeamMember[] | null> {
+  const locationId = process.env.SQUARE_LOCATION_ID?.trim();
+  if (!locationId) return null;
+  if (liveTeamCache && liveTeamCache.locationId === locationId && Date.now() - liveTeamCache.fetchedAt < LIVE_TEAM_TTL_MS) return liveTeamCache.members;
+  try {
+    const members: LiveTeamMember[] = [];
+    let cursor: string | undefined;
+    do {
+      const data = await squareRequest<{ team_members?: { id?: string; given_name?: string; family_name?: string }[]; cursor?: string }>("/team-members/search", {
+        method: "POST",
+        body: JSON.stringify({ query: { filter: { location_ids: [locationId], status: "ACTIVE" } }, limit: 200, ...(cursor ? { cursor } : {}) }),
+      });
+      for (const member of data.team_members ?? []) {
+        if (!member.id) continue;
+        const givenName = member.given_name?.trim() ?? "";
+        members.push({ id: member.id, givenName, fullName: [givenName, member.family_name?.trim()].filter(Boolean).join(" ") });
+      }
+      cursor = data.cursor;
+    } while (cursor);
+    liveTeamCache = { locationId, fetchedAt: Date.now(), members };
+    logSquare("team_members_fetched", { locationId: maskId(locationId), count: members.length });
+    return members;
+  } catch (error) {
+    logSquare("team_members_fetch_failed", { locationId: maskId(locationId), error: error instanceof Error ? error.message.slice(0, 300) : String(error) });
+    return liveTeamCache?.locationId === locationId ? liveTeamCache.members : null;
+  }
+}
+
+/**
+ * Resolves a Fresha technician name to a Square team_member_id.
+ * Priority: SQUARE_TEAM_MAP_JSON > live Square team member whose name matches
+ * (e.g. "OPTION 1" / "OPTION 2") > static ids in data/squareConfig.ts.
+ */
+export async function squareTeamMemberId(technician: string) {
+  const wanted = normalizeTechnicianName(technician);
+  const staticEntry = Object.entries(SQUARE_TEAM_MEMBER_IDS).find(([name]) => normalizeTechnicianName(name) === wanted);
+  const envId = envTeamMap()[wanted];
+  const live = await liveTeamMembers();
+  const liveMatches = live?.filter((member) => normalizeTechnicianName(member.fullName) === wanted) ?? [];
+  const liveGivenMatches = liveMatches.length ? [] : live?.filter((member) => normalizeTechnicianName(member.givenName) === wanted) ?? [];
+  const liveCandidates = liveMatches.length ? liveMatches : liveGivenMatches;
+  const liveId = liveCandidates.length === 1 ? liveCandidates[0].id : null;
+
+  let teamMemberId: string | null = null;
+  let source: "SQUARE_TEAM_MAP_JSON" | "square_team_members_api" | "squareConfig_default" | "none" = "none";
+  if (envId) [teamMemberId, source] = [envId, "SQUARE_TEAM_MAP_JSON"];
+  else if (liveId) [teamMemberId, source] = [liveId, "square_team_members_api"];
+  else if (staticEntry) [teamMemberId, source] = [staticEntry[1], "squareConfig_default"];
+
+  const details = {
+    technician,
+    normalized: wanted,
+    canonical: staticEntry?.[0] ?? null,
+    teamMemberId: maskId(teamMemberId),
+    source,
+    envId: maskId(envId),
+    liveId: maskId(liveId),
+    liveMatchCount: liveCandidates.length,
+    staticId: maskId(staticEntry?.[1]),
+    liveLookup: live ? "ok" : "unavailable",
+    activeAtLocation: live && teamMemberId ? live.some((member) => member.id === teamMemberId) : null,
+  };
+
+  if (!teamMemberId) {
+    logSquare("team_member_unmapped", { ...details, knownTechnicians: Object.keys(SQUARE_TEAM_MEMBER_IDS), liveNames: live?.map((member) => member.fullName).slice(0, 30) ?? null });
     throw new FreshaSquareError(`No Square team member mapping exists for ${technician}.`);
   }
-  logSquare("team_member_resolved", { technician: key, teamMemberId: maskId(mapping[key]), source: process.env.SQUARE_TEAM_MAP_JSON ? "SQUARE_TEAM_MAP_JSON+defaults" : "defaults" });
-  return mapping[key];
+  if (liveCandidates.length > 1) logSquare("team_member_ambiguous_live_name", { ...details, liveIds: liveCandidates.map((member) => maskId(member.id)) });
+  if (liveId && staticEntry && liveId !== staticEntry[1]) logSquare("team_member_static_mismatch", details);
+  if (details.activeAtLocation === false) logSquare("team_member_not_active_at_location", { ...details, hint: "This team_member_id is not an ACTIVE member at SQUARE_LOCATION_ID; Square will reject the booking." });
+  logSquare("team_member_resolved", details);
+  return teamMemberId;
 }
 
 async function squareRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -187,7 +259,7 @@ export async function createFreshaSquareBooking(input: {
     serviceVariationId: maskId(serviceVariationId),
   });
 
-  const teamMemberId = squareTeamMemberId(input.technician);
+  const teamMemberId = await squareTeamMemberId(input.technician);
   const { bookings, startMs, endMs } = await findBookings({
     teamMemberId,
     startAt: input.startAt,
@@ -265,7 +337,7 @@ export async function cancelFreshaSquareBooking(input: {
       return { cancelled: false as const, alreadyMissing: false as const, notOwned: true as const, bookingId: booking.id };
     }
   } else if (input.technician && input.startAt) {
-    const teamMemberId = squareTeamMemberId(input.technician);
+    const teamMemberId = await squareTeamMemberId(input.technician);
     const { bookings, startMs } = await findBookings({
       teamMemberId,
       startAt: input.startAt,
