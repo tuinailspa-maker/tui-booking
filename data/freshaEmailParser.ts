@@ -14,6 +14,7 @@ export type FreshaParseDiagnostics = {
   language: "en" | "fr";
   eventTypeSource: "subject" | "body" | "default";
   forwardedHeaderLinesStripped: number;
+  greetingLinesStripped: number;
   dateCandidates: number;
   timeCandidates: number;
   slotsWithTime: number;
@@ -127,6 +128,41 @@ function normalizeForMatching(value: string) {
 const HEADER_LINE = /^(?:>\s*)*\*?(?:from|sent|date|to|cc|bcc|subject|reply-to|de|envoye|a|objet)\*?\s*:/i;
 const FORWARD_MARKER = /^(?:>\s*)*(?:-{2,}\s*(?:forwarded message|original message|message transfere|message d'origine)\s*-{2,}|begin forwarded message:?|debut du message reexpedie\s*:?)\s*$/i;
 
+const HEADER_KEY = /^(?:>\s*)*\*?(from|sent|date|to|cc|bcc|subject|reply-to|de|envoye|envoy\u00e9|a|\u00e0|objet)\*?\s*:\s*(.*)$/i;
+const ADDRESS_HEADER = /^(?:from|to|cc|bcc|reply-to|de|a|\u00e0)$/i;
+const DATE_HEADER = /^(?:date|sent|envoye|envoy\u00e9)$/i;
+// Gmail/Outlook "Date:" values ("Mon, Dec 14, 2026 at 10:02 AM", "14 Dec 2026 10:02:33 -0500") are when
+// the email was sent, never the appointment, so they must not feed the date/time collectors.
+const MAIL_DATE_VALUE = /^(?:mon|tue|wed|thu|fri|sat|sun|lun|mar|mer|jeu|ven|sam|dim)\.?,|\d{1,2}:\d{2}:\d{2}|[+-]\d{4}\b|\b(?:gmt|utc|est|edt)\b/i;
+
+function headerKey(line: string) {
+  const match = HEADER_KEY.exec(line.trim());
+  return match ? { key: match[1].toLowerCase(), value: match[2].trim() } : null;
+}
+
+function isStandaloneMailHeader(line: string) {
+  const header = headerKey(line);
+  if (!header) return false;
+  if (ADDRESS_HEADER.test(header.key)) return /@|<[^>]*>/.test(header.value);
+  if (DATE_HEADER.test(header.key)) return MAIL_DATE_VALUE.test(header.value);
+  return false;
+}
+
+/** Collects a header block, including a value that wraps onto the line after a bare "From:" label. */
+function readHeaderBlock(lines: string[], start: number) {
+  const keys = new Set<string>();
+  let cursor = start;
+  while (cursor < lines.length) {
+    const trimmed = lines[cursor].trim();
+    const header = headerKey(trimmed);
+    if (!header) break;
+    keys.add(header.key);
+    cursor += 1;
+    if (!header.value && cursor < lines.length && lines[cursor].trim() && !headerKey(lines[cursor])) cursor += 1;
+  }
+  return { keys, end: cursor };
+}
+
 function stripForwardedHeaders(text: string) {
   const lines = text.split("\n");
   const kept: string[] = [];
@@ -136,28 +172,53 @@ function stripForwardedHeaders(text: string) {
     if (FORWARD_MARKER.test(line.trim())) {
       stripped += 1;
       let cursor = index + 1;
-      while (cursor < lines.length && (HEADER_LINE.test(lines[cursor].trim()) || !lines[cursor].trim())) {
-        stripped += 1;
-        cursor += 1;
-      }
-      index = cursor - 1;
+      while (cursor < lines.length && !lines[cursor].trim()) cursor += 1;
+      const block = readHeaderBlock(lines, cursor);
+      stripped += block.end - (index + 1);
+      index = block.end - 1;
       continue;
     }
     if (HEADER_LINE.test(line.trim())) {
-      let cursor = index;
-      const cluster: string[] = [];
-      while (cursor < lines.length && HEADER_LINE.test(lines[cursor].trim())) cluster.push(lines[cursor++].trim());
-      const hasFrom = cluster.some((entry) => /^(?:>\s*)*\*?(?:from|de)\*?\s*:/i.test(entry));
-      const hasDate = cluster.some((entry) => /^(?:>\s*)*\*?(?:date|sent|envoye)\*?\s*:/i.test(entry));
-      if (cluster.length >= 2 && hasFrom && hasDate) {
-        stripped += cluster.length;
-        index = cursor - 1;
+      const block = readHeaderBlock(lines, index);
+      const keys = [...block.keys];
+      const hasSender = keys.some((key) => /^(?:from|de)$/.test(key));
+      const hasMeta = keys.some((key) => DATE_HEADER.test(key) || /^(?:subject|objet|to|a|\u00e0)$/.test(key));
+      if (keys.length >= 2 && hasSender && hasMeta) {
+        stripped += block.end - index;
+        index = block.end - 1;
+        continue;
+      }
+      if (isStandaloneMailHeader(line)) {
+        stripped += 1;
         continue;
       }
     }
     kept.push(line.replace(/^(?:>\s*)+/, ""));
   }
   return { text: kept.join("\n"), stripped };
+}
+
+// "Hi Jenny," / "Bonjour Jenny," address the salon account, not the technician doing the booking.
+const GREETING_PREFIX = /^(?:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening)|bonjour|bonsoir|salut|all[o\u00f4]|ch[e\u00e8]re?)\b[^\n,!:.]{0,60}[,!:.]\s*/i;
+const GREETING_ONLY = /^(?:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening)|bonjour|bonsoir|salut|all[o\u00f4]|ch[e\u00e8]re?)(?:\s+[^\s,!:.]+){0,4}\s*$/i;
+
+function stripGreetings(text: string) {
+  let stripped = 0;
+  const lines = text.split("\n").flatMap((line) => {
+    const trimmed = line.trim();
+    if (GREETING_ONLY.test(trimmed)) {
+      stripped += 1;
+      return [];
+    }
+    const prefix = GREETING_PREFIX.exec(trimmed);
+    if (prefix) {
+      stripped += 1;
+      const rest = trimmed.slice(prefix[0].length);
+      return rest ? [rest] : [];
+    }
+    return [line];
+  });
+  return { text: lines.join("\n"), stripped };
 }
 
 function detectLanguage(text: string): Language {
@@ -344,7 +405,7 @@ function configuredTechnicians() {
 const DEFAULT_TECHNICIANS = ["Nana", "Jenny", "Melika", "Option 1", "Option 2"];
 
 function technicianMentions(text: string) {
-  const matches: { name: string; index: number; contextual: boolean }[] = [];
+  const matches: { name: string; index: number; contextual: boolean; strength: 0 | 1 | 2 }[] = [];
   for (const name of configuredTechnicians()) {
     // Spaces in names like "Option 1" also match "OPTION  1", "Option-1", "Option\u00a01".
     const escaped = normalizeForMatching(name)
@@ -357,16 +418,26 @@ function technicianMentions(text: string) {
     for (const match of text.matchAll(matcher)) {
       const index = (match.index ?? 0) + match[1].length;
       const before = text.slice(Math.max(0, index - 40), index);
-      const contextual = /(?:\bwith|\bavec|\bstaff|\bteam member|\bprofessional|\bprofessionnel(?:le)?|\bemploye(?:e)?|\bstylist|\btechnician|\bmembre de l'equipe|\bpar)\s*[:\-]?\s*$/i.test(before);
-      matches.push({ name, index, contextual });
+      // "Over 3 Weeks (Refill) with Option 2" is how Fresha names the technician on a service line.
+      const serviceLine = /(?:\bwith|\bavec)\s*[:\-]?\s*$/i.test(before);
+      const labeled = /(?:\bstaff|\bteam member|\bprofessional|\bprofessionnel(?:le)?|\bemploye(?:e)?|\bstylist|\btechnician|\bmembre de l'equipe|\bpar)\s*[:\-]?\s*$/i.test(before);
+      const strength = serviceLine ? 2 : labeled ? 1 : 0;
+      matches.push({ name, index, contextual: strength > 0, strength });
     }
   }
   return matches.sort((left, right) => left.index - right.index);
 }
 
+/** Mentions at the strongest evidence level present, so a bare name never outranks "with <name>". */
+function strongestMentions(text: string) {
+  const mentions = technicianMentions(text);
+  const best = Math.max(-1, ...mentions.map((mention) => mention.strength));
+  return mentions.filter((mention) => mention.strength === best);
+}
+
 function pickTechnician(text: string, fallback: string | null) {
   const mentions = technicianMentions(text);
-  const contextual = mentions.find((mention) => mention.contextual);
+  const contextual = strongestMentions(text).find((mention) => mention.contextual);
   if (contextual) return { technician: contextual.name, source: "context" as const };
   if (mentions[0]) return { technician: mentions[0].name, source: "mention" as const };
   return { technician: fallback, source: fallback ? "mention" as const : "none" as const };
@@ -475,7 +546,8 @@ export function parseFreshaEmail(
   const rawBody = plain || (html ? textFromHtml(html) : "") || input.raw?.trim() || "";
   const subject = normalizeForMatching(tidy(input.subject ?? ""));
   const forwarded = stripForwardedHeaders(normalizeForMatching(tidy(rawBody)));
-  const body = forwarded.text;
+  const greeted = stripGreetings(forwarded.text);
+  const body = greeted.text;
   const combined = `${subject}\n${body}`;
   const language = detectLanguage(combined);
   const { type: eventType, source: eventTypeSource } = eventTypeFor(subject, body);
@@ -485,7 +557,7 @@ export function parseFreshaEmail(
   const firstTechnician = pickTechnician(body, null).technician;
   // Customer names keep their accents (e.g. "Hằng"), so details come from the un-normalized body.
   const senderEmail = input.from?.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
-  const details = extractFreshaBookingDetails(stripForwardedHeaders(tidy(rawBody)).text, {
+  const details = extractFreshaBookingDetails(stripGreetings(stripForwardedHeaders(tidy(rawBody)).text).text, {
     subject: tidy(input.subject ?? ""),
     technicians: configuredTechnicians(),
     excludedEmails: [...(options.excludedEmails ?? []), ...(senderEmail ? [senderEmail] : [])],
@@ -498,6 +570,7 @@ export function parseFreshaEmail(
     language,
     eventTypeSource,
     forwardedHeaderLinesStripped: forwarded.stripped,
+    greetingLinesStripped: greeted.stripped,
     dateCandidates: dates.length,
     timeCandidates: times.length,
     slotsWithTime: slotsWithTime.length,
@@ -544,7 +617,7 @@ export function parseFreshaEmail(
       diagnostics.sectionMode = "sequence";
       oldResult = snapshotFromSlot(slotsWithTime[0], body, null);
       newResult = snapshotFromSlot(slotsWithTime.at(-1), body, null);
-      const mentions = technicianMentions(body);
+      const mentions = strongestMentions(body);
       if (mentions.length > 1) {
         oldResult.snapshot.technician = mentions[0].name;
         newResult.snapshot.technician = mentions.at(-1)!.name;
