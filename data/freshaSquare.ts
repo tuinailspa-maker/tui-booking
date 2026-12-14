@@ -6,6 +6,15 @@ const SQUARE_PRODUCTION_URL = "https://connect.squareup.com/v2";
 const SQUARE_SANDBOX_URL = "https://connect.squareupsandbox.com/v2";
 const INACTIVE = new Set(["CANCELLED_BY_CUSTOMER", "CANCELLED_BY_SELLER", "DECLINED", "NO_SHOW", "COMPLETED"]);
 
+export function maskId(value: string | null | undefined) {
+  if (!value) return null;
+  return value.length <= 6 ? "***" : `${value.slice(0, 2)}***${value.slice(-4)}`;
+}
+
+function logSquare(event: string, details: Record<string, unknown>) {
+  console.info(JSON.stringify({ service: "fresha-square", event, ...details }));
+}
+
 export class FreshaSquareError extends Error {
   constructor(message: string, readonly status?: number, readonly code?: string) {
     super(message);
@@ -43,13 +52,20 @@ function squareTeamMap(): Record<string, string> {
 export function squareTeamMemberId(technician: string) {
   const mapping = squareTeamMap();
   const key = Object.keys(mapping).find((name) => name.toLowerCase() === technician.toLowerCase());
-  if (!key) throw new FreshaSquareError(`No Square team member mapping exists for ${technician}.`);
+  if (!key) {
+    logSquare("team_member_unmapped", { technician, knownTechnicians: Object.keys(mapping) });
+    throw new FreshaSquareError(`No Square team member mapping exists for ${technician}.`);
+  }
+  logSquare("team_member_resolved", { technician: key, teamMemberId: maskId(mapping[key]), source: process.env.SQUARE_TEAM_MAP_JSON ? "SQUARE_TEAM_MAP_JSON+defaults" : "defaults" });
   return mapping[key];
 }
 
 async function squareRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = process.env.SQUARE_ACCESS_TOKEN?.trim();
   if (!token) throw new FreshaSquareError("SQUARE_ACCESS_TOKEN is not configured.");
+  const method = init.method ?? "GET";
+  const logPath = path.split("?")[0].replace(/\/bookings\/[^/]+/, "/bookings/:id");
+  const started = Date.now();
   const response = await fetch(`${squareUrl()}${path}`, {
     ...init,
     cache: "no-store",
@@ -64,8 +80,24 @@ async function squareRequest<T>(path: string, init: RequestInit = {}): Promise<T
   if (!response.ok) {
     const detail = result.errors?.map((error) => error.detail || error.code).filter(Boolean).join("; ");
     const code = result.errors?.find((error) => error.code)?.code;
+    logSquare("square_api_error", {
+      method,
+      path: logPath,
+      status: response.status,
+      environment: process.env.SQUARE_ENVIRONMENT?.trim(),
+      ms: Date.now() - started,
+      errors: result.errors?.map((error) => ({ code: error.code, detail: error.detail?.slice(0, 300) })),
+      hint: response.status === 401
+        ? "SQUARE_ACCESS_TOKEN is invalid, expired, or belongs to the other SQUARE_ENVIRONMENT."
+        : response.status === 403
+          ? "The Square token lacks APPOINTMENTS_READ/APPOINTMENTS_WRITE (or APPOINTMENTS_ALL_*) permissions."
+          : response.status === 404
+            ? "Check SQUARE_LOCATION_ID, team member IDs, and the block customer/service variation IDs for this Square account."
+            : undefined,
+    });
     throw new FreshaSquareError(detail || `Square API returned HTTP ${response.status}.`, response.status, code);
   }
+  logSquare("square_api_ok", { method, path: logPath, status: response.status, ms: Date.now() - started });
   return result;
 }
 
@@ -119,6 +151,13 @@ async function findBookings(input: {
     bookings.push(...(response.bookings ?? []));
     cursor = response.cursor;
   } while (cursor);
+  logSquare("bookings_listed", {
+    teamMemberId: maskId(input.teamMemberId),
+    windowStart: params.get("start_at_min"),
+    windowEnd: params.get("start_at_max"),
+    count: bookings.length,
+    active: bookings.filter((booking) => !booking.status || !INACTIVE.has(booking.status)).length,
+  });
   return { bookings, startMs, endMs };
 }
 
@@ -136,6 +175,17 @@ export async function createFreshaSquareBooking(input: {
   if (!locationId) throw new FreshaSquareError("SQUARE_LOCATION_ID is not configured.");
   if (!customerId) throw new FreshaSquareError("SQUARE_FRESHA_BLOCK_CUSTOMER_ID is not configured.");
   if (!serviceVariationId) throw new FreshaSquareError("SQUARE_FRESHA_BLOCK_SERVICE_VARIATION_ID is not configured.");
+  logSquare("create_block_started", {
+    eventKey: input.eventKey.slice(0, 48),
+    eventType: input.eventType,
+    technician: input.technician,
+    startAt: input.startAt,
+    durationMinutes: input.durationMinutes,
+    environment: process.env.SQUARE_ENVIRONMENT?.trim(),
+    locationId: maskId(locationId),
+    customerId: maskId(customerId),
+    serviceVariationId: maskId(serviceVariationId),
+  });
 
   const teamMemberId = squareTeamMemberId(input.technician);
   const { bookings, startMs, endMs } = await findBookings({
@@ -151,6 +201,16 @@ export async function createFreshaSquareBooking(input: {
       const segmentEnd = segmentStart + (segment.duration_minutes ?? 0) * 60_000;
       if (segment.team_member_id === teamMemberId && segmentEnd > startMs && segmentStart < endMs) {
         const alreadySynced = isFreshaSyncMarker(booking.seller_note, input.bookingReference, input.eventKey);
+        logSquare(alreadySynced ? "create_block_skipped_already_synced" : "create_block_skipped_slot_occupied", {
+          eventKey: input.eventKey.slice(0, 48),
+          conflictingBookingId: booking.id,
+          conflictingStatus: booking.status ?? null,
+          conflictingStartAt: new Date(segmentStart).toISOString(),
+          conflictingDurationMinutes: segment.duration_minutes ?? null,
+          conflictingIsFreshaBlock: isFreshaSyncMarker(booking.seller_note),
+          requestedStartAt: input.startAt,
+          requestedDurationMinutes: input.durationMinutes,
+        });
         return { created: false as const, bookingId: alreadySynced ? booking.id : null, occupied: !alreadySynced };
       }
       segmentStart = segmentEnd;
@@ -174,6 +234,14 @@ export async function createFreshaSquareBooking(input: {
       },
     }),
   });
+  logSquare("create_block_succeeded", {
+    eventKey: input.eventKey.slice(0, 48),
+    squareBookingId: result.booking?.id ?? null,
+    technician: input.technician,
+    startAt: input.startAt,
+    durationMinutes: input.durationMinutes,
+  });
+  if (!result.booking?.id) logSquare("create_block_missing_id", { eventKey: input.eventKey.slice(0, 48) });
   return { created: true as const, bookingId: result.booking?.id ?? null, occupied: false };
 }
 
