@@ -11,19 +11,20 @@ export type AppointmentSnapshot = {
   durationMinutes: number | null;
 };
 
-export type ParsedField = "eventType" | "technician" | "date" | "startTime" | "duration" | "bookingReference";
-
 export type FreshaParseDiagnostics = {
-  event: FreshaEventLabel;
-  source: string;
-  candidatesTried: number;
-  foundFields: ParsedField[];
-  missingFields: ParsedField[];
-  technicianSource: "labeled" | "mention" | "fallback" | "none";
-  durationSource: "range" | "explicit" | "previous" | "none";
+  bodySource: "text" | "html" | "raw" | "empty";
+  bodyLength: number;
+  language: "en" | "fr";
   eventTypeSource: "subject" | "body" | "default";
-  subject: string;
-  textPreview: string;
+  forwardedHeaderLinesStripped: number;
+  dateCandidates: number;
+  timeCandidates: number;
+  slotsWithTime: number;
+  yearInferred: boolean;
+  durationSource: "range" | "explicit" | "inherited" | "none";
+  technicianSource: "context" | "mention" | "none";
+  sectionMode: "labels" | "from_to" | "sequence" | "single";
+  missing: string[];
 };
 
 export type ParsedFreshaEvent = {
@@ -31,224 +32,216 @@ export type ParsedFreshaEvent = {
   bookingReference: string | null;
   appointment: AppointmentSnapshot;
   oldAppointment: AppointmentSnapshot;
-  decodedText: string;
   diagnostics: FreshaParseDiagnostics;
 };
 
-type CalendarDate = { year: number; month: number; day: number; index: number; endIndex: number };
-type ClockTime = { hour: number; minute: number; index: number; endIndex: number; end?: { hour: number; minute: number } };
-type Duration = { minutes: number; index: number };
-type Mention = { name: string; index: number; labeled: boolean };
-type SnapshotDetail = {
-  snapshot: AppointmentSnapshot;
-  hasDate: boolean;
-  hasTime: boolean;
-  technicianSource: FreshaParseDiagnostics["technicianSource"];
-  durationSource: FreshaParseDiagnostics["durationSource"];
+type Language = "en" | "fr";
+type CalendarDate = { year: number; month: number; day: number; index: number; endIndex: number; yearInferred: boolean };
+type ClockTime = { hour: number; minute: number; index: number; endIndex: number };
+type Duration = { minutes: number; index: number; endIndex: number };
+type Slot = {
+  date: CalendarDate;
+  start: ClockTime | null;
+  durationMinutes: number | null;
+  durationSource: "range" | "explicit" | "none";
+  startIso: string | null;
 };
+type SnapshotResult = {
+  snapshot: AppointmentSnapshot;
+  durationSource: "range" | "explicit" | "none";
+  technicianSource: "context" | "mention" | "none";
+  yearInferred: boolean;
+};
+
+const DEFAULT_TIME_ZONE = "America/Toronto";
 
 const MONTHS: Record<string, number> = {
-  jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3,
-  may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7,
-  sep: 8, sept: 8, september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11,
+  jan: 0, january: 0, janv: 0, janvier: 0,
+  feb: 1, february: 1, fev: 1, fevr: 1, fevrier: 1,
+  mar: 2, march: 2, mars: 2,
+  apr: 3, april: 3, avr: 3, avril: 3,
+  may: 4, mai: 4,
+  jun: 5, june: 5, juin: 5,
+  jul: 6, july: 6, juil: 6, juillet: 6,
+  aug: 7, august: 7, aout: 7,
+  sep: 8, sept: 8, september: 8, septembre: 8,
+  oct: 9, october: 9, octobre: 9,
+  nov: 10, november: 10, novembre: 10,
+  dec: 11, december: 11, decembre: 11,
 };
 
-const MERIDIEM = String.raw`(a\.?\s?m\.?|p\.?\s?m\.?)`;
-const TECHNICIAN_LABEL = /(?:team\s*member|staff(?:\s*member)?|technician|tech|stylist|professional|employee|provider|artist|specialist|therapist|assigned\s*to|served\s*by|booked\s*with|with)\s*[:|\-]?\s*$/i;
-const EMPTY_SNAPSHOT = (): AppointmentSnapshot => ({ technician: null, startAt: null, durationMinutes: null });
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", rsquo: "'", lsquo: "'", ldquo: '"', rdquo: '"',
+  ndash: "–", mdash: "—", middot: "·", bull: "•", hellip: "...",
+  eacute: "é", egrave: "è", ecirc: "ê", agrave: "à", acirc: "â", ccedil: "ç", ocirc: "ô", ucirc: "û", icirc: "î", euml: "ë",
+  Eacute: "É", Agrave: "À",
+};
 
-export function freshaEventLabel(eventType: FreshaEventType): FreshaEventLabel {
-  if (eventType === "BOOKING_CANCELLED") return "cancelled";
-  if (eventType === "BOOKING_RESCHEDULED") return "rescheduled";
-  return "created";
+export function resolveSpaTimeZone(...candidates: (string | undefined)[]) {
+  for (const candidate of candidates) {
+    const value = candidate?.trim();
+    if (!value) continue;
+    try {
+      new Intl.DateTimeFormat("en-CA", { timeZone: value });
+      return { timeZone: value, valid: true as const, rejected: [] as string[] };
+    } catch {
+      continue;
+    }
+  }
+  const rejected = candidates.map((candidate) => candidate?.trim()).filter((value): value is string => Boolean(value));
+  return { timeZone: DEFAULT_TIME_ZONE, valid: rejected.length === 0, rejected };
 }
 
 function decodeEntities(value: string) {
-  const named: Record<string, string> = {
-    nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", ndash: "-", mdash: "-", hellip: "...",
-    rsquo: "'", lsquo: "'", rdquo: '"', ldquo: '"', middot: "·", bull: "·", times: "x", zwnj: "", zwj: "",
-  };
   return value
-    .replace(/&#x([0-9a-f]{1,6});?/gi, (_m, hex: string) => safeCodePoint(Number.parseInt(hex, 16)))
-    .replace(/&#(\d{1,7});?/g, (_m, dec: string) => safeCodePoint(Number(dec)))
-    .replace(/&([a-z]+);/gi, (match, name: string) => named[name.toLowerCase()] ?? match);
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_m, dec: string) => String.fromCodePoint(Number(dec)))
+    .replace(/&([a-z]+);/gi, (match, name: string) => NAMED_ENTITIES[name] ?? NAMED_ENTITIES[name.toLowerCase()] ?? match);
 }
 
-function safeCodePoint(code: number) {
-  try {
-    return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : "";
-  } catch {
-    return "";
-  }
-}
-
-export function textFromHtml(html: string) {
+function textFromHtml(html: string) {
   return decodeEntities(
     html
+      .replace(/<(script|style|head|title)[\s\S]*?<\/\1>/gi, " ")
       .replace(/<!--[\s\S]*?-->/g, " ")
-      .replace(/<(script|style|head|title)\b[\s\S]*?<\/\1\s*>/gi, " ")
-      .replace(/<\/(p|div|tr|li|h[1-6]|table|section|header|footer|blockquote)\s*>/gi, "\n")
+      .replace(/<\/(p|div|tr|li|h[1-6]|table|section|td|th)\s*>/gi, "\n")
       .replace(/<br\s*\/?\s*>/gi, "\n")
-      .replace(/<\/(td|th)\s*>/gi, " \t ")
       .replace(/<[^>]+>/g, " "),
-  )
-    .replace(/[ \t\f\v]+/g, " ")
-    .replace(/ *\n[ \n]*/g, "\n")
+  );
+}
+
+function tidy(value: string) {
+  return value
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u00a0\u202f\u2007]/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{2,}/g, "\n")
     .trim();
 }
 
-function looksLikeHtml(value: string) {
-  return /<(?:html|body|div|table|tr|td|p|br|span|a)\b[^>]*>/i.test(value);
+function normalizeForMatching(value: string) {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[’‘]/g, "'");
 }
 
-function normalizeUnicode(value: string) {
-  return value
-    .normalize("NFKC")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[\u200b-\u200d\u2060\ufeff]/g, "")
-    .replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, " ")
-    .replace(/[\u2010-\u2015\u2212]/g, "-");
-}
+const HEADER_LINE = /^(?:>\s*)*\*?(?:from|sent|date|to|cc|bcc|subject|reply-to|de|envoye|a|objet)\*?\s*:/i;
+const FORWARD_MARKER = /^(?:>\s*)*(?:-{2,}\s*(?:forwarded message|original message|message transfere|message d'origine)\s*-{2,}|begin forwarded message:?|debut du message reexpedie\s*:?)\s*$/i;
 
 function stripForwardedHeaders(text: string) {
-  const forwardedSubjects: string[] = [];
   const lines = text.split("\n");
   const kept: string[] = [];
-  let inHeaderBlock = false;
-  for (const rawLine of lines) {
-    const line = rawLine.replace(/^(?:\s*>)+\s?/, "");
-    if (/^\s*-{2,}\s*(?:forwarded message|original message)\s*-{2,}\s*$/i.test(line) || /^\s*begin forwarded message\s*:?\s*$/i.test(line)) {
-      inHeaderBlock = true;
+  let stripped = 0;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (FORWARD_MARKER.test(line.trim())) {
+      stripped += 1;
+      let cursor = index + 1;
+      while (cursor < lines.length && (HEADER_LINE.test(lines[cursor].trim()) || !lines[cursor].trim())) {
+        stripped += 1;
+        cursor += 1;
+      }
+      index = cursor - 1;
       continue;
     }
-    if (/^\s*on\s.{6,200}\swrote:\s*$/i.test(line)) continue;
-    if (inHeaderBlock) {
-      const header = line.match(/^\s*(from|sent|date|to|cc|bcc|subject|reply-to)\s*:\s*(.*)$/i);
-      if (header) {
-        if (header[1].toLowerCase() === "subject" && header[2].trim()) forwardedSubjects.push(header[2].trim());
+    if (HEADER_LINE.test(line.trim())) {
+      let cursor = index;
+      const cluster: string[] = [];
+      while (cursor < lines.length && HEADER_LINE.test(lines[cursor].trim())) cluster.push(lines[cursor++].trim());
+      const hasFrom = cluster.some((entry) => /^(?:>\s*)*\*?(?:from|de)\*?\s*:/i.test(entry));
+      const hasDate = cluster.some((entry) => /^(?:>\s*)*\*?(?:date|sent|envoye)\*?\s*:/i.test(entry));
+      if (cluster.length >= 2 && hasFrom && hasDate) {
+        stripped += cluster.length;
+        index = cursor - 1;
         continue;
       }
-      if (!line.trim()) continue;
-      inHeaderBlock = false;
     }
-    kept.push(line);
+    kept.push(line.replace(/^(?:>\s*)+/, ""));
   }
-  return { text: kept.join("\n"), forwardedSubjects };
+  return { text: kept.join("\n"), stripped };
 }
 
-function prepareBody(value: string, kind: "text" | "html" | "auto") {
-  let text = value.replace(/\r\n?/g, "\n");
-  if (looksQuotedPrintable(text)) text = decodeQuotedPrintable(text);
-  if (kind === "html" || (kind === "auto" && looksLikeHtml(text))) text = textFromHtml(text);
-  else text = decodeEntities(text);
-  const links = [...value.matchAll(/https?:\/\/[^\s"'<>)]+/gi)].map((match) => match[0]);
-  const stripped = stripForwardedHeaders(normalizeUnicode(text));
-  const body = stripped.text
-    .replace(/https?:\/\/\S+/gi, " ")
-    .replace(/[ \t\f\v]+/g, " ")
-    .replace(/ *\n[ \n]*/g, "\n")
-    .trim();
-  return { body, links, forwardedSubjects: stripped.forwardedSubjects };
+function detectLanguage(text: string): Language {
+  const french = text.match(/\b(rendez-vous|reservation|reserve|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche|janvier|fevrier|avril|juillet|aout|septembre|octobre|novembre|decembre|avec|nouveau|nouvelle|annule|heure)\b/gi)?.length ?? 0;
+  const english = text.match(/\b(appointment|booking|booked|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|april|july|august|with|new|cancelled|canceled)\b/gi)?.length ?? 0;
+  return french > english ? "fr" : "en";
 }
 
-function validDate(year: number, month: number, day: number) {
-  if (!Number.isInteger(month) || month < 0 || month > 11) return false;
-  const date = new Date(Date.UTC(year, month, day));
-  return date.getUTCFullYear() === year && date.getUTCMonth() === month && date.getUTCDate() === day;
-}
-
-function inferYear(month: number, day: number, now = new Date()) {
-  const year = now.getUTCFullYear();
-  const candidate = Date.UTC(year, month, day);
-  const dayMs = 24 * 60 * 60_000;
-  if (candidate < now.getTime() - 60 * dayMs) return year + 1;
-  if (candidate > now.getTime() + 300 * dayMs) return year - 1;
-  return year;
-}
-
-function collectDates(text: string): CalendarDate[] {
-  const dates: CalendarDate[] = [];
-  const overlaps = (start: number, end: number) => dates.some((date) => start < date.endIndex && end > date.index);
-  const withYear: { regex: RegExp; convert: (m: RegExpMatchArray) => { year: number; month: number; day: number } }[] = [
-    { regex: /\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b/g, convert: (m) => ({ year: Number(m[1]), month: Number(m[2]) - 1, day: Number(m[3]) }) },
-    {
-      regex: /\b(\d{1,2})[/.](\d{1,2})[/.](20\d{2})\b/g,
-      convert: (m) => {
-        const first = Number(m[1]);
-        const second = Number(m[2]);
-        return first > 12 ? { year: Number(m[3]), month: second - 1, day: first } : { year: Number(m[3]), month: first - 1, day: second };
-      },
-    },
-    { regex: /\b([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\s*,?\s*(20\d{2})\b/gi, convert: (m) => ({ year: Number(m[3]), month: MONTHS[m[1].toLowerCase()], day: Number(m[2]) }) },
-    { regex: /\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([A-Za-z]{3,9})\.?\s*,?\s*(20\d{2})\b/gi, convert: (m) => ({ year: Number(m[3]), month: MONTHS[m[2].toLowerCase()], day: Number(m[1]) }) },
-  ];
-  const withoutYear: { regex: RegExp; convert: (m: RegExpMatchArray) => { month: number; day: number } }[] = [
-    { regex: /\b([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?!\s*[:\d])/gi, convert: (m) => ({ month: MONTHS[m[1].toLowerCase()], day: Number(m[2]) }) },
-    { regex: /\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([A-Za-z]{3,9})\b\.?/gi, convert: (m) => ({ month: MONTHS[m[2].toLowerCase()], day: Number(m[1]) }) },
-  ];
-
-  for (const { regex, convert } of withYear) {
-    for (const match of text.matchAll(regex)) {
-      const values = convert(match);
-      const index = match.index ?? 0;
-      const endIndex = index + match[0].length;
-      if (!validDate(values.year, values.month, values.day) || overlaps(index, endIndex)) continue;
-      dates.push({ ...values, index, endIndex });
-    }
+function inferYear(month: number, day: number, now: Date) {
+  const floor = now.getTime() - 60 * 24 * 60 * 60_000;
+  for (const year of [now.getUTCFullYear() - 1, now.getUTCFullYear(), now.getUTCFullYear() + 1]) {
+    const candidate = Date.UTC(year, month, day, 23, 59);
+    if (candidate >= floor) return year;
   }
-  for (const { regex, convert } of withoutYear) {
-    for (const match of text.matchAll(regex)) {
-      const values = convert(match);
-      const index = match.index ?? 0;
-      const endIndex = index + match[0].length;
-      if (values.month === undefined || overlaps(index, endIndex)) continue;
-      const year = inferYear(values.month, values.day);
-      if (!validDate(year, values.month, values.day)) continue;
-      dates.push({ year, ...values, index, endIndex });
-    }
+  return now.getUTCFullYear();
+}
+
+function collectDates(text: string, language: Language, now: Date): CalendarDate[] {
+  const found: CalendarDate[] = [];
+  const add = (match: RegExpMatchArray, year: number | null, month: number | undefined, day: number) => {
+    if (month === undefined || !Number.isInteger(month) || month < 0 || month > 11) return;
+    const resolvedYear = year ?? inferYear(month, day, now);
+    const check = new Date(Date.UTC(resolvedYear, month, day));
+    if (check.getUTCFullYear() !== resolvedYear || check.getUTCMonth() !== month || check.getUTCDate() !== day) return;
+    const index = match.index ?? 0;
+    found.push({ year: resolvedYear, month, day, index, endIndex: index + match[0].length, yearInferred: year === null });
+  };
+
+  for (const match of text.matchAll(/\b(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})\b/g)) {
+    add(match, Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  }
+  for (const match of text.matchAll(/\b(\d{1,2})[/.](\d{1,2})[/.](20\d{2})\b/g)) {
+    const first = Number(match[1]);
+    const second = Number(match[2]);
+    const dayFirst = first > 12 || (language === "fr" && second <= 12);
+    add(match, Number(match[3]), (dayFirst ? second : first) - 1, dayFirst ? first : second);
+  }
+  for (const match of text.matchAll(/\b([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?!\s*(?::|h\s*\d|[.,]\d))(?:,?\s+(20\d{2})\b)?/g)) {
+    const month = MONTHS[match[1].toLowerCase()];
+    if (month === undefined) continue;
+    add(match, match[3] ? Number(match[3]) : null, month, Number(match[2]));
+  }
+  for (const match of text.matchAll(/\b(\d{1,2})(?:st|nd|rd|th|er)?\s+(?:de\s+)?([A-Za-z]{3,9})\b\.?(?:,?\s+(20\d{2})\b)?/g)) {
+    const month = MONTHS[match[2].toLowerCase()];
+    if (month === undefined) continue;
+    add(match, match[3] ? Number(match[3]) : null, month, Number(match[1]));
   }
   return dates.sort((left, right) => left.index - right.index);
 }
 
-function to24Hour(hour: number, minute: number, meridiem: string | undefined) {
-  if (minute < 0 || minute > 59) return null;
-  if (!meridiem) return hour >= 0 && hour <= 23 ? { hour, minute } : null;
-  if (hour < 1 || hour > 12) return null;
-  const pm = meridiem.toLowerCase().startsWith("p");
-  if (pm && hour !== 12) return { hour: hour + 12, minute };
-  if (!pm && hour === 12) return { hour: 0, minute };
-  return { hour, minute };
+  found.sort((left, right) => left.index - right.index || (right.endIndex - right.index) - (left.endIndex - left.index));
+  const result: CalendarDate[] = [];
+  for (const date of found) {
+    const previous = result.at(-1);
+    if (previous && date.index < previous.endIndex) continue;
+    result.push(date);
+  }
+  return result;
 }
 
 function collectTimes(text: string): ClockTime[] {
-  const result: ClockTime[] = [];
-  const range = new RegExp(
-    String.raw`\b(\d{1,2})(?::([0-5]\d))?\s*(?:${MERIDIEM}(?![a-z]))?\s*(?:-|to|until|till)\s*(\d{1,2})(?::([0-5]\d))?\s*(?:${MERIDIEM}(?![a-z]))?(?![\d:])`,
-    "gi",
-  );
-  for (const match of text.matchAll(range)) {
-    const [, startHour, startMinute, startMeridiem, endHour, endMinute, endMeridiem] = match;
-    if (!(startMinute || startMeridiem) || !(endMinute || endMeridiem)) continue;
-    const end = to24Hour(Number(endHour), Number(endMinute ?? 0), endMeridiem);
-    let start = to24Hour(Number(startHour), Number(startMinute ?? 0), startMeridiem ?? endMeridiem);
-    if (!end || !start) continue;
-    if (!startMeridiem && endMeridiem && start.hour * 60 + start.minute > end.hour * 60 + end.minute) {
-      start = to24Hour(Number(startHour), Number(startMinute ?? 0), endMeridiem.toLowerCase().startsWith("p") ? "am" : "pm") ?? start;
-    }
+  const found: ClockTime[] = [];
+  const push = (match: RegExpMatchArray, hour: number, minute: number) => {
     const index = match.index ?? 0;
-    result.push({ ...start, end, index, endIndex: index + match[0].length });
+    found.push({ hour, minute, index, endIndex: index + match[0].length });
+  };
+  for (const match of text.matchAll(/\b(1[0-2]|0?[1-9])(?:[:.h](\d{2}))?\s*([ap])\.?\s?m\b\.?/gi)) {
+    let hour = Number(match[1]);
+    const minute = Number(match[2] ?? 0);
+    if (minute > 59) continue;
+    const meridiem = match[3].toLowerCase();
+    if (meridiem === "p" && hour !== 12) hour += 12;
+    if (meridiem === "a" && hour === 12) hour = 0;
+    push(match, hour, minute);
   }
+  for (const match of text.matchAll(/(?<![:\d])\b([01]?\d|2[0-3]):([0-5]\d)\b(?!:\d)/g)) push(match, Number(match[1]), Number(match[2]));
+  for (const match of text.matchAll(/(?<![:\d])\b([01]?\d|2[0-3])\s?h\s?([0-5]\d)\b(?!\s*min)/gi)) push(match, Number(match[1]), Number(match[2]));
 
-  const single = new RegExp(String.raw`\b(\d{1,2})(?::([0-5]\d))?\s*${MERIDIEM}(?![a-z])|\b([01]?\d|2[0-3]):([0-5]\d)(?![\d:])`, "gi");
-  for (const match of text.matchAll(single)) {
-    const index = match.index ?? 0;
-    const endIndex = index + match[0].length;
-    if (result.some((time) => index < time.endIndex && endIndex > time.index)) continue;
-    const time = match[3]
-      ? to24Hour(Number(match[1]), Number(match[2] ?? 0), match[3])
-      : to24Hour(Number(match[4]), Number(match[5]), undefined);
-    if (time) result.push({ ...time, index, endIndex });
+  found.sort((left, right) => left.index - right.index || (right.endIndex - right.index) - (left.endIndex - left.index));
+  const result: ClockTime[] = [];
+  for (const time of found) {
+    const previous = result.at(-1);
+    if (previous && time.index < previous.endIndex) continue;
+    result.push(time);
   }
   return result.sort((left, right) => left.index - right.index);
 }
@@ -260,33 +253,44 @@ function ignoredDurationContext(text: string, index: number, endIndex: number) {
     || /^\s*(?:before|prior|notice|in advance|ahead|late|early|ago|grace|of notice)/i.test(after);
 }
 
-function collectDurations(text: string): Duration[] {
-  const result: Duration[] = [];
-  const spans: [number, number][] = [];
-  const hours = /\b(\d{1,2}(?:[.,]\d{1,2})?)\s*(?:h|hr|hrs|hour|hours)(?![a-z])(?:\s*(?:and\s*)?(\d{1,2})\s*(?:m|min|mins|minute|minutes)(?![a-z]))?/gi;
+function overlaps(start: number, end: number, spans: { index: number; endIndex: number }[]) {
+  return spans.some((span) => start < span.endIndex && span.index < end);
+}
+
+function collectDurations(text: string, times: ClockTime[]): Duration[] {
+  const found: Duration[] = [];
+  const hours = /\b(\d{1,2})\s*(?:h|hr|hrs|hour|hours|heure|heures)(?![a-z])(?:\s*(?:and\s+|et\s+)?(\d{1,2})\s*(?:m|min|mins|minute|minutes)(?![a-z]))?/gi;
   for (const match of text.matchAll(hours)) {
     const index = match.index ?? 0;
-    const endIndex = index + match[0].length;
-    spans.push([index, endIndex]);
-    if (ignoredDurationContext(text, index, endIndex)) continue;
-    result.push({ minutes: Math.round(Number(match[1].replace(",", ".")) * 60) + Number(match[2] ?? 0), index });
+    found.push({ minutes: Number(match[1]) * 60 + Number(match[2] ?? 0), index, endIndex: index + match[0].length });
   }
-  const minutes = /\b(\d{1,3})\s*(?:m|min|mins|minute|minutes)(?![a-z])/gi;
-  for (const match of text.matchAll(minutes)) {
+  for (const match of text.matchAll(/\b(\d{1,3})\s*(?:m|min|mins|minute|minutes)(?![a-z])/gi)) {
     const index = match.index ?? 0;
     const endIndex = index + match[0].length;
-    if (spans.some(([start, end]) => index >= start && index < end)) continue;
-    if (ignoredDurationContext(text, index, endIndex)) continue;
-    result.push({ minutes: Number(match[1]), index });
+    if (overlaps(index, endIndex, found)) continue;
+    found.push({ minutes: Number(match[1]), index, endIndex });
   }
-  return result
-    .filter((duration) => duration.minutes >= 10 && duration.minutes <= 8 * 60)
+  return found
+    .filter((duration) => !overlaps(duration.index, duration.endIndex, times))
+    .filter((duration) => duration.minutes >= 5 && duration.minutes <= 12 * 60)
     .sort((left, right) => left.index - right.index);
 }
 
-function localDateTimeToIso(date: CalendarDate, time: { hour: number; minute: number }, timeZone: string): string | null {
+function rangeMinutes(text: string, start: ClockTime, end: ClockTime | undefined) {
+  if (!end) return null;
+  const between = text.slice(start.endIndex, end.index);
+  if (!/^\s*(?:-|–|—|to|until|till|a|au|jusqu'a)\s*$/i.test(between)) return null;
+  let endMinutes = end.hour * 60 + end.minute;
+  const startMinutes = start.hour * 60 + start.minute;
+  if (endMinutes <= startMinutes) endMinutes += 24 * 60;
+  const elapsed = endMinutes - startMinutes;
+  return elapsed >= 5 && elapsed <= 12 * 60 ? elapsed : null;
+}
+
+function localDateTimeToIso(date: CalendarDate, time: ClockTime, timeZone: string): string | null {
+  let formatter: Intl.DateTimeFormat;
   try {
-    const formatter = new Intl.DateTimeFormat("en-CA", {
+    formatter = new Intl.DateTimeFormat("en-CA", {
       timeZone,
       year: "numeric",
       month: "2-digit",
@@ -295,19 +299,50 @@ function localDateTimeToIso(date: CalendarDate, time: { hour: number; minute: nu
       minute: "2-digit",
       hourCycle: "h23",
     });
-    const requested = Date.UTC(date.year, date.month, date.day, time.hour, time.minute);
-    let candidate = requested;
-    for (let index = 0; index < 4; index += 1) {
-      const parts = Object.fromEntries(formatter.formatToParts(new Date(candidate)).map((part) => [part.type, Number(part.value)]));
-      const observed = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute);
-      candidate += requested - observed;
-    }
-    const verified = Object.fromEntries(formatter.formatToParts(new Date(candidate)).map((part) => [part.type, Number(part.value)]));
-    if (verified.year !== date.year || verified.month !== date.month + 1 || verified.day !== date.day || verified.hour !== time.hour || verified.minute !== time.minute) return null;
-    return new Date(candidate).toISOString();
   } catch {
     return null;
   }
+  const requested = Date.UTC(date.year, date.month, date.day, time.hour, time.minute);
+  let candidate = requested;
+  for (let index = 0; index < 4; index += 1) {
+    const parts = Object.fromEntries(formatter.formatToParts(new Date(candidate)).map((part) => [part.type, Number(part.value)]));
+    const observed = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute);
+    candidate += requested - observed;
+  }
+  const verified = Object.fromEntries(formatter.formatToParts(new Date(candidate)).map((part) => [part.type, Number(part.value)]));
+  if (verified.year !== date.year || verified.month !== date.month + 1 || verified.day !== date.day || verified.hour !== time.hour || verified.minute !== time.minute) return null;
+  return new Date(candidate).toISOString();
+}
+
+function buildSlots(text: string, language: Language, timeZone: string, now: Date) {
+  const dates = collectDates(text, language, now);
+  const times = collectTimes(text);
+  const durations = collectDurations(text, times);
+  const slots: Slot[] = [];
+  dates.forEach((date, dateIndex) => {
+    const previousEnd = dates[dateIndex - 1]?.endIndex ?? 0;
+    const regionEnd = Math.min(dates[dateIndex + 1]?.index ?? text.length, date.endIndex + 400);
+    let start = times.find((time) => time.index >= date.endIndex && time.index < regionEnd) ?? null;
+    if (!start) {
+      start = [...times].reverse().find((time) => time.endIndex <= date.index && time.index >= Math.max(previousEnd, date.index - 80)) ?? null;
+    }
+    let durationMinutes: number | null = null;
+    let durationSource: Slot["durationSource"] = "none";
+    if (start) {
+      durationMinutes = rangeMinutes(text, start, times[times.indexOf(start) + 1]);
+      if (durationMinutes !== null) durationSource = "range";
+    }
+    if (durationMinutes === null) {
+      const regionStart = Math.min(date.index, start?.index ?? date.index);
+      const explicit = durations.find((duration) => duration.index >= regionStart && duration.index < regionEnd);
+      if (explicit) {
+        durationMinutes = explicit.minutes;
+        durationSource = "explicit";
+      }
+    }
+    slots.push({ date, start, durationMinutes, durationSource, startIso: start ? localDateTimeToIso(date, start, timeZone) : null });
+  });
+  return { slots, dates, times };
 }
 
 function configuredTechnicians() {
@@ -315,73 +350,52 @@ function configuredTechnicians() {
   return configured?.length ? configured : ["Nana", "Jenny", "Melika"];
 }
 
-function technicianMentions(text: string): Mention[] {
-  const matches: Mention[] = [];
+function technicianMentions(text: string) {
+  const matches: { name: string; index: number; contextual: boolean }[] = [];
   for (const name of configuredTechnicians()) {
-    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const matcher = new RegExp(`(^|[^\\p{L}@.])(${escaped})(?![\\p{L}@])`, "giu");
+    const escaped = normalizeForMatching(name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const matcher = new RegExp(`(^|[^\\p{L}])(${escaped})(?=$|[^\\p{L}])`, "giu");
     for (const match of text.matchAll(matcher)) {
       const index = (match.index ?? 0) + match[1].length;
-      const before = text.slice(Math.max(0, index - 40), index).replace(/\s+/g, " ");
-      matches.push({ name, index, labeled: TECHNICIAN_LABEL.test(before) });
+      const before = text.slice(Math.max(0, index - 40), index);
+      const contextual = /(?:\bwith|\bavec|\bstaff|\bteam member|\bprofessional|\bprofessionnel(?:le)?|\bemploye(?:e)?|\bstylist|\btechnician|\bmembre de l'equipe|\bpar)\s*[:\-]?\s*$/i.test(before);
+      matches.push({ name, index, contextual });
     }
   }
   return matches.sort((left, right) => left.index - right.index);
 }
 
-function preferredMention(mentions: Mention[]) {
-  return mentions.find((mention) => mention.labeled) ?? mentions[0] ?? null;
+function pickTechnician(text: string, fallback: string | null) {
+  const mentions = technicianMentions(text);
+  const contextual = mentions.find((mention) => mention.contextual);
+  if (contextual) return { technician: contextual.name, source: "context" as const };
+  if (mentions[0]) return { technician: mentions[0].name, source: "mention" as const };
+  return { technician: fallback, source: fallback ? "mention" as const : "none" as const };
 }
 
-function analyzeText(text: string, timeZone: string, fallbackTechnician: string | null = null): SnapshotDetail {
-  const dates = collectDates(text);
-  const times = collectTimes(text);
-  const date = dates[0];
-  const time = date
-    ? times.find((candidate) => Math.abs(candidate.index - date.endIndex) <= 200 || Math.abs(date.index - candidate.endIndex) <= 200) ?? times[0]
-    : times[0];
-
-  let durationMinutes: number | null = null;
-  let durationSource: SnapshotDetail["durationSource"] = "none";
-  if (time?.end) {
-    let end = time.end.hour * 60 + time.end.minute;
-    const start = time.hour * 60 + time.minute;
-    if (end <= start) end += 24 * 60;
-    const elapsed = end - start;
-    if (elapsed >= 10 && elapsed <= 8 * 60) {
-      durationMinutes = elapsed;
-      durationSource = "range";
-    }
-  }
-  if (durationMinutes === null) {
-    const durations = collectDurations(text);
-    const anchor = time?.index ?? date?.index ?? 0;
-    const nearest = [...durations].sort((left, right) => Math.abs(left.index - anchor) - Math.abs(right.index - anchor))[0];
-    if (nearest) {
-      durationMinutes = nearest.minutes;
-      durationSource = "explicit";
-    }
-  }
-
-  const mention = preferredMention(technicianMentions(text));
-  const technician = mention?.name ?? fallbackTechnician;
+function snapshotFromSlot(slot: Slot | undefined, text: string, fallbackTechnician: string | null): SnapshotResult {
+  const technician = pickTechnician(text, fallbackTechnician);
   return {
     snapshot: {
-      technician,
-      startAt: date && time ? localDateTimeToIso(date, time, timeZone) : null,
-      durationMinutes,
+      technician: technician.technician,
+      startAt: slot?.startIso ?? null,
+      durationMinutes: slot?.durationMinutes ?? null,
     },
-    hasDate: Boolean(date),
-    hasTime: Boolean(time),
-    technicianSource: mention ? (mention.labeled ? "labeled" : "mention") : technician ? "fallback" : "none",
-    durationSource,
+    durationSource: slot?.durationSource ?? "none",
+    technicianSource: technician.source,
+    yearInferred: slot?.date.yearInferred ?? false,
   };
 }
 
+function snapshotFromText(text: string, language: Language, timeZone: string, now: Date, fallbackTechnician: string | null) {
+  const { slots } = buildSlots(text, language, timeZone, now);
+  return snapshotFromSlot(slots.find((slot) => slot.start) ?? slots[0], text, fallbackTechnician);
+}
+
 function labeledAppointmentSections(text: string) {
-  const label = /\b(?:(previous|original|old|new|updated|current|rescheduled)[ \t]+(?:appointment|booking|date[ \t]*(?:&|and)[ \t]*time|date|time)(?:[ \t]+(?:details|time|date))?|(was|now)(?=[ \t]*:))[ \t]*[:\-]?/gi;
+  const label = /\b(previous|original|old|new|updated|current|rescheduled|ancien(?:ne)?|precedent(?:e)?|initial(?:e)?|nouveau|nouvelle)\s+(?:appointment|booking|rendez-vous|reservation|date|heure|horaire)(?:\s+(?:details|time|date|et heure))?\s*[:\-]?/gi;
   const matches = [...text.matchAll(label)].map((match) => ({
-    kind: /^(?:previous|original|old|was)$/i.test(match[1] ?? match[2] ?? "") ? "old" as const : "new" as const,
+    kind: /^(?:previous|original|old|ancien|ancienne|precedent|precedente|initial|initiale)$/i.test(match[1]) ? "old" as const : "new" as const,
     labelStart: match.index ?? 0,
     contentStart: (match.index ?? 0) + match[0].length,
   }));
@@ -397,148 +411,145 @@ function labeledAppointmentSections(text: string) {
   return { oldText, newText };
 }
 
-function fromToSections(text: string) {
+function fromToSections(text: string, language: Language, now: Date) {
   const from = /\b(?:reschedul\w*|moved|changed|updated)\b[\s\S]{0,120}?\bfrom\b/i.exec(text);
   if (!from || from.index === undefined) return null;
   const fromIndex = from.index + from[0].length;
-  const tail = text.slice(fromIndex, fromIndex + 500);
-  const to = /\bto\b(?!\s*\d{1,2}(?::\d{2})?\s*(?:a\.?\s?m|p\.?\s?m)?\s*(?:\n|$))/i.exec(tail) ?? /\bto\b/i.exec(tail);
-  if (!to || to.index === undefined) return null;
-  const toIndex = fromIndex + to.index;
-  return { oldText: text.slice(fromIndex, toIndex), newText: text.slice(toIndex + to[0].length) };
+  const window = text.slice(fromIndex, fromIndex + 500);
+  const candidates = [...window.matchAll(/\bto\b/gi)];
+  if (!candidates.length) return null;
+  const preferred = candidates.find((candidate) => {
+    const after = window.slice((candidate.index ?? 0) + candidate[0].length, (candidate.index ?? 0) + 80);
+    const firstDate = collectDates(after, language, now)[0];
+    return Boolean(firstDate && firstDate.index <= 25) || /^\s*(?:mon|tue|wed|thu|fri|sat|sun)/i.test(after);
+  }) ?? candidates[0];
+  const toIndex = fromIndex + (preferred.index ?? 0);
+  return { oldText: text.slice(fromIndex, toIndex), newText: text.slice(toIndex + preferred[0].length) };
 }
 
-function eventTypeFor(subject: string, body: string): { eventType: FreshaEventType; source: FreshaParseDiagnostics["eventTypeSource"] } {
-  if (/\bcancel(?:l?ed|lation|s)?\b/i.test(subject) && !/\bpolicy\b/i.test(subject)) return { eventType: "BOOKING_CANCELLED", source: "subject" };
-  if (/\breschedul\w*|\bmoved\b|\bchanged\b|\bupdated\b|\bamended\b|\bmodified\b/i.test(subject)) return { eventType: "BOOKING_RESCHEDULED", source: "subject" };
-  if (/\bnew (?:booking|appointment)\b|\bbooked\b|\bconfirm(?:ed|ation)\b/i.test(subject)) return { eventType: "BOOKING_CREATED", source: "subject" };
+const CANCEL_SUBJECT = /\b(?:cancel(?:led|ed|lation)|annul(?:e|ee|es|ation))\b/i;
+const RESCHEDULE_SUBJECT = /\b(?:reschedul\w*|moved|changed|updated|modifi(?:e|ee|cation)|reprogramm\w*|deplace(?:e)?|report(?:e|ee))\b/i;
+const CREATE_SUBJECT = /\b(?:new|booked|confirm\w*|nouveau|nouvelle|reserv\w*|scheduled)\b/i;
+const CANCEL_BODY = /\b(?:appointment|booking|rendez-vous|reservation)\s+(?:has\s+been\s+|was\s+|is\s+|a\s+ete\s+)?(?:cancel(?:led|ed)|annule(?:e)?)\b|\bcancel(?:led|ed)\s+(?:an?|their|his|her|your|the)\s+(?:appointment|booking)\b|\ba\s+annule\s+(?:son|un|le|votre)\s+rendez-vous\b/i;
+const RESCHEDULE_BODY = /\b(?:appointment|booking|rendez-vous|reservation)\s+(?:has\s+been\s+|was\s+|a\s+ete\s+)?(?:rescheduled|moved|changed|modifie(?:e)?|reprogramme(?:e)?|deplace(?:e)?)\b|\brescheduled\s+(?:an?|their|his|her|your|the)\s+(?:appointment|booking)\b|\bnew appointment time\b|\bnouvel(?:le)?\s+(?:heure|horaire|date)\b/i;
 
-  if (/\b(?:appointment|booking)\s+(?:has\s+been\s+|was\s+|is\s+)?cancel(?:l?ed)\b|\bhas been cancel(?:l?ed)\b|\bcancel(?:l?ed)\s+(?:their|the|an?|this|your)\s+(?:appointment|booking)\b|\b(?:appointment|booking)\s+cancell?ation\b|\bcancellation (?:confirmed|confirmation|notice|of)\b/i.test(body)) {
-    return { eventType: "BOOKING_CANCELLED", source: "body" };
-  }
-  if (/\breschedul\w*\b|\b(?:appointment|booking)\s+(?:has\s+been\s+|was\s+)?(?:moved|changed|updated)\b|\bmoved (?:the |their |an? )?(?:appointment|booking)\b|\bnew appointment (?:time|date)\b/i.test(body)) {
-    return { eventType: "BOOKING_RESCHEDULED", source: "body" };
-  }
-  if (/\bnew (?:booking|appointment)\b|\bbooked\b/i.test(body)) return { eventType: "BOOKING_CREATED", source: "body" };
-  return { eventType: "BOOKING_CREATED", source: "default" };
+function cleanSubject(subject: string) {
+  return subject.replace(/^\s*(?:(?:fwd?|tr|re|ref|transfert)\s*:\s*)+/i, "");
 }
 
-function extractReference(text: string, links: string[]) {
+function eventTypeFor(subject: string, body: string): { type: FreshaEventType; source: FreshaParseDiagnostics["eventTypeSource"] } {
+  const cleaned = cleanSubject(subject);
+  if (cleaned) {
+    if (CANCEL_SUBJECT.test(cleaned)) return { type: "BOOKING_CANCELLED", source: "subject" };
+    if (RESCHEDULE_SUBJECT.test(cleaned)) return { type: "BOOKING_RESCHEDULED", source: "subject" };
+    if (CREATE_SUBJECT.test(cleaned)) return { type: "BOOKING_CREATED", source: "subject" };
+  }
+  if (CANCEL_BODY.test(body)) return { type: "BOOKING_CANCELLED", source: "body" };
+  if (RESCHEDULE_BODY.test(body)) return { type: "BOOKING_RESCHEDULED", source: "body" };
+  return { type: "BOOKING_CREATED", source: "default" };
+}
+
+function extractReference(text: string) {
   const patterns = [
-    /\b(?:booking|appointment|reservation|confirmation|order)\s*(?:ref(?:erence)?|id|number|no\.?|code)?\s*[:#.\-]?\s*#?\s*([A-Z0-9][A-Z0-9-]{3,39})\b/gi,
-    /\bref(?:erence)?\.?(?:\s*(?:no\.?|number|code|id))?\s*[:#.\-]\s*#?\s*([A-Z0-9][A-Z0-9-]{3,39})\b/gi,
-    /(?:^|\s)#\s?([A-Z0-9][A-Z0-9-]{4,39})\b/gi,
+    /\b(?:booking|appointment|reservation|confirmation|order|rendez-vous)\s*(?:id|number|no\.?|nº|n°|ref(?:erence)?\.?|code|#|numero)\s*[:#-]?\s*#?\s*([A-Z0-9][A-Z0-9-]{4,39})\b/gi,
+    /\b(?:ref(?:erence)?\.?|numero de reservation|booking ref)\s*[:#-]?\s*#?\s*([A-Z0-9][A-Z0-9-]{4,39})\b/gi,
+    /(?:^|\s)#([A-Z0-9][A-Z0-9-]{4,39})\b/g,
   ];
   for (const pattern of patterns) {
     for (const match of text.matchAll(pattern)) {
       const value = match[1];
-      if (/\d/.test(value) && value.replace(/-/g, "").length >= 5) return value.toUpperCase();
+      if (/\d/.test(value) && !/^20\d{2}$/.test(value)) return value.toUpperCase();
     }
-  }
-  for (const link of links) {
-    const match = link.match(/fresha\.com\/[^\s"'<>]*?\/(?:appointments?|bookings?)\/([A-Za-z0-9-]{5,40})/i);
-    if (match && /\d/.test(match[1])) return match[1].toUpperCase();
   }
   return null;
 }
 
-type Candidate = { source: string; body: string; links: string[]; forwardedSubjects: string[] };
+export function parseFreshaEmail(
+  input: { subject?: string; text?: string; html?: string; raw?: string },
+  timeZone: string,
+  now: Date = new Date(),
+): ParsedFreshaEvent {
+  const plain = input.text?.trim() ?? "";
+  const html = input.html?.trim() ?? "";
+  const bodySource: FreshaParseDiagnostics["bodySource"] = plain ? "text" : html ? "html" : input.raw?.trim() ? "raw" : "empty";
+  const rawBody = plain || (html ? textFromHtml(html) : "") || input.raw?.trim() || "";
+  const subject = normalizeForMatching(tidy(input.subject ?? ""));
+  const forwarded = stripForwardedHeaders(normalizeForMatching(tidy(rawBody)));
+  const body = forwarded.text;
+  const combined = `${subject}\n${body}`;
+  const language = detectLanguage(combined);
+  const { type: eventType, source: eventTypeSource } = eventTypeFor(subject, body);
+  const reference = extractReference(combined);
+  const { slots, dates, times } = buildSlots(body, language, timeZone, now);
+  const slotsWithTime = slots.filter((slot) => slot.start);
+  const firstTechnician = pickTechnician(body, null).technician;
 
-function parseCandidate(subject: string, candidate: Candidate, timeZone: string) {
-  const subjects = [subject, ...candidate.forwardedSubjects].filter(Boolean).join("\n");
-  const text = `${subjects}\n${candidate.body}`;
-  const { eventType, source: eventTypeSource } = eventTypeFor(subjects, candidate.body);
-  const mentions = technicianMentions(text);
-  const primaryTech = preferredMention(mentions)?.name ?? null;
-  const reference = extractReference(text, candidate.links);
-
-  let appointment: AppointmentSnapshot;
-  let oldAppointment: AppointmentSnapshot;
-  let detail: SnapshotDetail;
+  const diagnostics: FreshaParseDiagnostics = {
+    bodySource,
+    bodyLength: body.length,
+    language,
+    eventTypeSource,
+    forwardedHeaderLinesStripped: forwarded.stripped,
+    dateCandidates: dates.length,
+    timeCandidates: times.length,
+    slotsWithTime: slotsWithTime.length,
+    yearInferred: false,
+    durationSource: "none",
+    technicianSource: "none",
+    sectionMode: "single",
+    missing: [],
+  };
+  const finish = (appointment: AppointmentSnapshot, oldAppointment: AppointmentSnapshot, primary: SnapshotResult): ParsedFreshaEvent => {
+    diagnostics.yearInferred = primary.yearInferred;
+    diagnostics.durationSource = primary.snapshot.durationMinutes === null ? "none" : primary.durationSource === "none" ? "inherited" : primary.durationSource;
+    diagnostics.technicianSource = primary.technicianSource;
+    if (!appointment.technician) diagnostics.missing.push(`technician (expected one of: ${configuredTechnicians().join(", ")})`);
+    if (!dates.length) diagnostics.missing.push("date");
+    if (!times.length) diagnostics.missing.push("time");
+    if (dates.length && times.length && !appointment.startAt) diagnostics.missing.push("start_at (date/time could not be combined or converted in the spa time zone)");
+    if (!appointment.durationMinutes) diagnostics.missing.push("duration (no time range like 12:15 - 12:30 and no explicit duration)");
+    return { eventType, bookingReference: reference, appointment, oldAppointment, diagnostics };
+  };
 
   if (eventType === "BOOKING_RESCHEDULED") {
-    const sections = labeledAppointmentSections(text);
-    const transition = fromToSections(text);
+    const sections = labeledAppointmentSections(body);
+    const transition = sections.oldText || sections.newText ? null : fromToSections(body, language, now);
     const oldText = sections.oldText ?? transition?.oldText ?? null;
     const newText = sections.newText ?? transition?.newText ?? null;
-    oldAppointment = oldText ? analyzeText(oldText, timeZone, mentions[0]?.name ?? null).snapshot : EMPTY_SNAPSHOT();
-    detail = newText
-      ? analyzeText(newText, timeZone, mentions.at(-1)?.name ?? primaryTech)
-      : sections.oldText
-        ? { snapshot: EMPTY_SNAPSHOT(), hasDate: false, hasTime: false, technicianSource: "none", durationSource: "none" }
-        : analyzeText(text, timeZone, primaryTech);
-    appointment = detail.snapshot;
-
-    if (!newText && !sections.oldText && !transition) {
-      const dates = collectDates(text);
-      const times = collectTimes(text);
-      const durations = collectDurations(text);
-      if (times.length > 1 && dates.length >= 1) {
-        oldAppointment.startAt = localDateTimeToIso(dates[0], times[0], timeZone);
-        appointment.startAt = localDateTimeToIso(dates.at(-1)!, times.at(-1)!, timeZone);
-        detail.hasDate = true;
-        detail.hasTime = true;
-        const lastTime = times.at(-1)!;
-        if (lastTime.end) {
-          let end = lastTime.end.hour * 60 + lastTime.end.minute;
-          const start = lastTime.hour * 60 + lastTime.minute;
-          if (end <= start) end += 24 * 60;
-          appointment.durationMinutes = end - start;
-          detail.durationSource = "range";
-        }
+    let oldResult: SnapshotResult;
+    let newResult: SnapshotResult;
+    if (oldText || newText) {
+      diagnostics.sectionMode = sections.oldText || sections.newText ? "labels" : "from_to";
+      oldResult = oldText ? snapshotFromText(oldText, language, timeZone, now, firstTechnician) : snapshotFromSlot(undefined, "", null);
+      newResult = newText ? snapshotFromText(newText, language, timeZone, now, firstTechnician) : snapshotFromSlot(undefined, "", null);
+      if (!oldText) oldResult.snapshot.technician = null;
+    } else if (slotsWithTime.length > 1) {
+      diagnostics.sectionMode = "sequence";
+      oldResult = snapshotFromSlot(slotsWithTime[0], body, null);
+      newResult = snapshotFromSlot(slotsWithTime.at(-1), body, null);
+      const mentions = technicianMentions(body);
+      if (mentions.length > 1) {
+        oldResult.snapshot.technician = mentions[0].name;
+        newResult.snapshot.technician = mentions.at(-1)!.name;
       }
-      if (durations.length > 1 && detail.durationSource !== "range") {
-        oldAppointment.durationMinutes = durations[0].minutes;
-        appointment.durationMinutes = durations.at(-1)!.minutes;
-        detail.durationSource = "explicit";
-      }
-      if (mentions.length > 1 && mentions[0].name !== mentions.at(-1)!.name) {
-        oldAppointment.technician = mentions[0].name;
-        appointment.technician = mentions.at(-1)!.name;
-      }
+    } else {
+      oldResult = snapshotFromSlot(undefined, "", null);
+      oldResult.snapshot.technician = null;
+      newResult = snapshotFromSlot(slotsWithTime[0] ?? slots[0], body, null);
     }
-    if (appointment.durationMinutes === null && oldAppointment.durationMinutes !== null) {
-      appointment.durationMinutes = oldAppointment.durationMinutes;
-      detail.durationSource = "previous";
-    }
-  } else {
-    detail = analyzeText(text, timeZone, primaryTech);
-    appointment = detail.snapshot;
-    oldAppointment = eventType === "BOOKING_CANCELLED" ? { ...appointment } : EMPTY_SNAPSHOT();
+    const appointment = { ...newResult.snapshot };
+    appointment.durationMinutes ??= oldResult.snapshot.durationMinutes;
+    if (newResult.snapshot.durationMinutes === null && appointment.durationMinutes !== null) newResult.durationSource = "none";
+    return finish(appointment, { ...oldResult.snapshot }, { ...newResult, snapshot: appointment });
   }
 
-  const found: ParsedField[] = ["eventType"];
-  if (appointment.technician) found.push("technician");
-  if (detail.hasDate) found.push("date");
-  if (detail.hasTime) found.push("startTime");
-  if (appointment.durationMinutes !== null) found.push("duration");
-  if (reference) found.push("bookingReference");
-  const allFields: ParsedField[] = ["eventType", "technician", "date", "startTime", "duration", "bookingReference"];
-  const score = (appointment.technician ? 3 : 0) + (detail.hasDate ? 3 : 0) + (detail.hasTime ? 3 : 0) + (appointment.startAt ? 2 : 0)
-    + (appointment.durationMinutes !== null ? 1 : 0) + (reference ? 1 : 0) + (eventTypeSource !== "default" ? 1 : 0);
-
-  return {
-    score,
-    result: {
-      eventType,
-      bookingReference: reference,
-      appointment,
-      oldAppointment,
-      decodedText: text,
-      diagnostics: {
-        event: freshaEventLabel(eventType),
-        source: candidate.source,
-        candidatesTried: 0,
-        foundFields: found,
-        missingFields: allFields.filter((field) => !found.includes(field)),
-        technicianSource: detail.technicianSource,
-        durationSource: detail.durationSource,
-        eventTypeSource,
-        subject: subjects.replace(/\s+/g, " ").slice(0, 200),
-        textPreview: candidate.body.replace(/\s+/g, " ").slice(0, 600),
-      },
-    } satisfies ParsedFreshaEvent,
-  };
+  const primary = snapshotFromSlot(slotsWithTime[0] ?? slots[0], body, null);
+  const appointment = { ...primary.snapshot };
+  return finish(
+    appointment,
+    eventType === "BOOKING_CANCELLED" ? { ...appointment } : { technician: null, startAt: null, durationMinutes: null },
+    primary,
+  );
 }
 
 export function parseFreshaEmail(input: { subject?: string; text?: string; html?: string; raw?: string }, timeZone: string): ParsedFreshaEvent {

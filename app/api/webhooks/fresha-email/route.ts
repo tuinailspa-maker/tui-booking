@@ -1,7 +1,8 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { DEFAULT_DURATION_MINUTES, parseFreshaEmail } from "@/data/freshaEmailParser";
+import { parseFreshaEmail, resolveSpaTimeZone } from "@/data/freshaEmailParser";
+import { decodeEncodedWords, decodeMimeEmail, looksLikeMime } from "@/data/freshaMime";
 import { containsFreshaSyncMarker } from "@/data/freshaLoopGuard";
-import { cancelFreshaSquareBooking, createFreshaSquareBooking } from "@/data/freshaSquare";
+import { cancelFreshaSquareBooking, createFreshaSquareBooking, FreshaSquareError } from "@/data/freshaSquare";
 import {
   claimFreshaEvent,
   getFreshaEventStatus,
@@ -13,7 +14,15 @@ import type { AppointmentSnapshot, ParsedFreshaEvent } from "@/data/freshaEmailP
 
 const MAX_BODY_BYTES = 1_000_000;
 
-type EmailPayload = { subject: string; text: string; html: string; raw: string };
+type EmailPayload = {
+  from: string;
+  subject: string;
+  text: string;
+  html: string;
+  raw: string;
+  format: "form" | "json" | "mime" | "html" | "text";
+  mimeParts: string[];
+};
 
 class WebhookPayloadError extends Error {}
 
@@ -47,6 +56,7 @@ function objectValue(value: unknown): Record<string, unknown> {
 function payloadFields(source: Record<string, unknown>) {
   const headers = objectValue(source.headers);
   return {
+    from: firstString(source.from, source.sender, headers.from, headers.From),
     subject: firstString(source.subject, headers.subject, headers.Subject, headers["x-email-subject"]),
     text: firstString(source.text, source.plain, source.body_text, source.email_text),
     html: firstString(source.html, source.body_html),
@@ -62,7 +72,7 @@ async function readEmailPayload(request: Request): Promise<EmailPayload> {
     const form = await request.formData();
     const fields = Object.fromEntries([...form.entries()].map(([key, value]) => [key, typeof value === "string" ? value : ""]));
     const values = payloadFields(fields);
-    return { ...values, raw: values.raw || values.text || values.html };
+    return withDecodedMime({ ...values, raw: values.raw || values.text || values.html, format: "form", mimeParts: [] });
   }
 
   const raw = await request.text();
@@ -79,17 +89,43 @@ async function readEmailPayload(request: Request): Promise<EmailPayload> {
     const message = objectValue(source.email);
     const fields = payloadFields(source);
     const nestedFields = payloadFields({ ...nested, ...message });
+    fields.from ||= nestedFields.from;
     fields.subject ||= nestedFields.subject;
     fields.text ||= nestedFields.text;
     fields.html ||= nestedFields.html;
     fields.raw ||= nestedFields.raw;
-    return { ...fields, raw: fields.raw || fields.text || fields.html || raw };
+    return withDecodedMime({ ...fields, raw: fields.raw || fields.text || fields.html || raw, format: "json", mimeParts: [] });
   }
 
-  const subject = raw.match(/^subject\s*:\s*(.+)$/im)?.[1]?.trim() ?? request.headers.get("x-email-subject") ?? "";
-  if (contentType.includes("text/html")) return { subject, text: "", html: raw, raw };
-  const body = raw.replace(/^(?:from|to|date|subject|message-id|mime-version|content-type|content-transfer-encoding)\s*:[^\n]*(?:\n[ \t][^\n]*)*\n/gi, "").trim();
-  return { subject, text: body, html: "", raw };
+  const headerSubject = request.headers.get("x-email-subject") ?? "";
+  const headerFrom = request.headers.get("x-email-from") ?? "";
+  if (looksLikeMime(raw)) {
+    return withDecodedMime({ from: headerFrom, subject: headerSubject, text: "", html: "", raw, format: "mime", mimeParts: [] });
+  }
+  if (contentType.includes("text/html") || /^\s*<(?:!doctype|html|body|div|table|p)\b/i.test(raw)) {
+    return { from: headerFrom, subject: headerSubject, text: "", html: raw, raw, format: "html", mimeParts: [] };
+  }
+  return { from: headerFrom, subject: headerSubject, text: raw.trim(), html: "", raw, format: "text", mimeParts: [] };
+}
+
+function withDecodedMime(payload: EmailPayload): EmailPayload {
+  const subject = decodeEncodedWords(payload.subject);
+  if (!payload.raw || !looksLikeMime(payload.raw)) return { ...payload, subject };
+  const decoded = decodeMimeEmail(payload.raw);
+  const rawIsBody = payload.text === payload.raw || payload.html === payload.raw;
+  return {
+    ...payload,
+    format: payload.format === "mime" ? "mime" : payload.format,
+    from: payload.from || decoded.from,
+    subject: subject || decoded.subject,
+    text: rawIsBody || !payload.text ? decoded.text : payload.text,
+    html: rawIsBody || !payload.html ? decoded.html : payload.html,
+    mimeParts: decoded.parts,
+  };
+}
+
+function senderDomain(from: string) {
+  return from.match(/@([A-Za-z0-9.-]+)/)?.[1]?.toLowerCase() ?? null;
 }
 
 function usable(snapshot: AppointmentSnapshot): snapshot is AppointmentSnapshot & { technician: string; startAt: string; durationMinutes: number } {
@@ -141,12 +177,30 @@ export async function POST(request: Request) {
   let eventKey: string | null = null;
   try {
     const email = await readEmailPayload(request);
-    if (containsFreshaSyncMarker(email.subject, email.text, email.html, email.raw)) {
-      logEvent("loop_guard_ignored", { source: "square_sync_marker" });
+    logEvent("email_received", {
+      contentType: request.headers.get("content-type")?.split(";")[0] ?? null,
+      format: email.format,
+      mimeParts: email.mimeParts,
+      senderDomain: senderDomain(email.from),
+      subjectLength: email.subject.length,
+      textLength: email.text.length,
+      htmlLength: email.html.length,
+      rawLength: email.raw.length,
+    });
+    if (!email.text && !email.html && email.format === "mime") {
+      logEvent("mime_body_missing", { mimeParts: email.mimeParts, hint: "The raw MIME message had no decodable text/plain or text/html part." });
+    }
+
+    const markerFields = (["subject", "text", "html"] as const).filter((field) => containsFreshaSyncMarker(email[field]));
+    if (markerFields.length) {
+      logEvent("loop_guard_ignored", { source: "square_sync_marker", fields: markerFields });
       return Response.json({ ok: true, processed: false, reason: "fresha_sync_loop_guard" });
     }
 
-    const timeZone = process.env.SPA_TIMEZONE?.trim() || process.env.TZ?.trim() || "America/Toronto";
+    // process.env.TZ is ":UTC" on Vercel/Lambda and is the server zone, not the spa's, so it is deliberately ignored.
+    const zone = resolveSpaTimeZone(process.env.SPA_TIMEZONE);
+    if (zone.rejected.length) logEvent("time_zone_invalid", { rejected: zone.rejected, using: zone.timeZone });
+    const timeZone = zone.timeZone;
     const parsed = parseFreshaEmail(email, timeZone);
     if (containsFreshaSyncMarker(parsed.decodedText)) {
       logEvent("loop_guard_ignored", { source: "square_sync_marker_decoded" });
@@ -154,10 +208,11 @@ export async function POST(request: Request) {
     }
     const normalizedEmail = `${email.subject}\n${email.text || email.html || email.raw}`.replace(/\s+/g, " ").trim().toLowerCase();
     const contentHash = createHash("sha256").update(normalizedEmail).digest("hex");
-    eventKey = `${parsed.bookingReference ? `booking:${parsed.bookingReference.toLowerCase()}` : "email"}:${parsed.eventType}:${contentHash}`;
+    // "v2" lets emails that the previous parser silently skipped (and marked processed) be resent; Square-side checks prevent duplicate blocks.
+    eventKey = `v2:${parsed.bookingReference ? `booking:${parsed.bookingReference.toLowerCase()}` : "email"}:${parsed.eventType}:${contentHash}`;
 
-    logEvent("email_received", { hasSubject: Boolean(email.subject), hasText: Boolean(email.text || email.html || email.raw) });
     logEvent("email_parsed", {
+      eventKey,
       eventType: parsed.eventType,
       event: parsed.diagnostics.event,
       bookingReference: parsed.bookingReference,
@@ -171,6 +226,7 @@ export async function POST(request: Request) {
       durationSource: parsed.diagnostics.durationSource,
       eventTypeSource: parsed.diagnostics.eventTypeSource,
       timeZone,
+      diagnostics: parsed.diagnostics,
     });
 
     const details = {
@@ -185,6 +241,7 @@ export async function POST(request: Request) {
       oldDurationMinutes: parsed.oldAppointment.durationMinutes,
     };
     const claim = await claimFreshaEvent(details);
+    logEvent("event_claim", { eventKey, claim });
     if (claim === "duplicate") {
       const status = await getFreshaEventStatus(eventKey);
       if (status === "processed") {
@@ -209,33 +266,26 @@ export async function POST(request: Request) {
         target.technician ??= previousFromEmail.technician ?? latestSnapshot.technician;
         target.durationMinutes ??= previousFromEmail.durationMinutes ?? latestSnapshot.durationMinutes;
       }
-      const durationDefaulted = target.durationMinutes === null && Boolean(target.startAt);
-      if (durationDefaulted) target.durationMinutes = DEFAULT_DURATION_MINUTES;
+      if (latest) logEvent("previous_sync_found", { eventKey, latest: latestSnapshot, latestEventType: latest.event_type, squareBookingId: latest.square_booking_id });
       if (parsed.eventType !== "BOOKING_CANCELLED" && !usable(target)) {
-        await markFreshaEventProcessed(eventKey, null);
-        const missingFields = targetMissingFields(target, parsed);
-        const foundFields = parsed.diagnostics.foundFields;
-        logEvent("event_skipped", {
+        const missing = [
+          !target.technician && "technician",
+          !target.startAt && "startAt",
+          !(Number.isInteger(target.durationMinutes) && target.durationMinutes! > 0) && "durationMinutes",
+        ].filter(Boolean) as string[];
+        // Recorded as failed (not processed) so the same email can be resent after a parser or config fix.
+        await markFreshaEventFailed(eventKey, `Incomplete appointment details: missing ${missing.join(", ")}. ${parsed.diagnostics.missing.join("; ")}`);
+        logEvent("event_rejected_incomplete", {
           eventKey,
           eventType: parsed.eventType,
-          event: parsed.diagnostics.event,
-          reason: "booking_details_unrecognized",
-          missingFields,
-          foundFields,
-          parserMissingFields: parsed.diagnostics.missingFields,
-          source: parsed.diagnostics.source,
+          missing,
           target,
+          diagnostics: parsed.diagnostics,
         });
-        const debug = debugEnabled(request)
-          ? {
-            target,
-            oldAppointment: parsed.oldAppointment,
-            bookingReference: parsed.bookingReference,
-            diagnostics: parsed.diagnostics,
-            durationDefaulted,
-          }
-          : undefined;
-        return Response.json({ ok: true, processed: false, reason: "booking_details_unrecognized", event: parsed.diagnostics.event, missingFields, foundFields, debug });
+        return Response.json(
+          { ok: false, processed: false, retryable: false, reason: "booking_details_unrecognized", missing, diagnostics: parsed.diagnostics.missing },
+          { status: 422 },
+        );
       }
       if (durationDefaulted) logEvent("duration_defaulted", { eventKey, durationMinutes: DEFAULT_DURATION_MINUTES });
       const previousSnapshot: AppointmentSnapshot = {
@@ -300,13 +350,29 @@ export async function POST(request: Request) {
         startAt: target.startAt,
         durationMinutes: target.durationMinutes,
       });
-      return Response.json({ ok: true, processed: true, created: squareResult.created, occupied: squareResult.occupied });
+      return Response.json({
+        ok: true,
+        processed: true,
+        created: squareResult.created,
+        occupied: squareResult.occupied,
+        squareBookingId: squareResult.bookingId,
+        reason: squareResult.occupied ? "square_slot_already_occupied_by_another_booking" : undefined,
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown Square booking error.";
       await markFreshaEventFailed(eventKey, message).catch((storeError) => {
         logEvent("failure_recording_failed", { eventKey, message: storeError instanceof Error ? storeError.message : "Database update failed." });
       });
-      logEvent("square_processing_failed", { eventKey, eventType: parsed.eventType, message });
+      logEvent("square_processing_failed", {
+        eventKey,
+        eventType: parsed.eventType,
+        message,
+        squareStatus: error instanceof FreshaSquareError ? error.status ?? null : null,
+        squareCode: error instanceof FreshaSquareError ? error.code ?? null : null,
+        technician: target.technician,
+        startAt: target.startAt,
+        durationMinutes: target.durationMinutes,
+      });
       return Response.json({ ok: false, processed: false, retryable: true, reason: "square_processing_failed" }, { status: 503, headers: { "Retry-After": "30" } });
     }
   } catch (error) {

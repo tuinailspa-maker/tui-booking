@@ -1,158 +1,120 @@
-export type DecodedMimeEmail = {
-  isMime: boolean;
+export type DecodedEmail = {
+  from: string;
   subject: string;
-  innerSubjects: string[];
-  textParts: string[];
-  htmlParts: string[];
+  text: string;
+  html: string;
+  decoded: boolean;
+  parts: string[];
 };
 
-type HeaderMap = Map<string, string>;
+type MimePart = { headers: Record<string, string>; body: string };
 
-const MAX_MIME_DEPTH = 8;
+const HEADER_BLOCK = /^(?:[A-Za-z][A-Za-z0-9-]*:[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*\r?\n)+\r?\n/;
 
-function decodeBytes(bytes: Uint8Array, charset: string | undefined) {
-  const label = (charset || "utf-8").trim().replace(/^["']|["']$/g, "").toLowerCase();
+export function looksLikeMime(value: string) {
+  return HEADER_BLOCK.test(value.slice(0, 20_000)) && /^(?:content-type|mime-version|from|subject|received|delivered-to|return-path)\s*:/im.test(value.slice(0, 20_000));
+}
+
+function splitHeaders(value: string): MimePart {
+  const separator = value.search(/\r?\n\r?\n/);
+  const head = separator === -1 ? value : value.slice(0, separator);
+  const body = separator === -1 ? "" : value.slice(separator).replace(/^\r?\n\r?\n/, "");
+  const headers: Record<string, string> = {};
+  for (const line of head.replace(/\r?\n[ \t]+/g, " ").split(/\r?\n/)) {
+    const index = line.indexOf(":");
+    if (index <= 0) continue;
+    const key = line.slice(0, index).trim().toLowerCase();
+    if (!(key in headers)) headers[key] = line.slice(index + 1).trim();
+  }
+  return { headers, body };
+}
+
+function headerParam(header: string | undefined, name: string) {
+  const match = header?.match(new RegExp(`${name}\\s*=\\s*(?:"([^"]+)"|([^;\\s]+))`, "i"));
+  return match?.[1] ?? match?.[2] ?? null;
+}
+
+function bytesToString(bytes: Uint8Array, charset: string | null) {
+  const label = (charset ?? "utf-8").toLowerCase();
   try {
-    return new TextDecoder(label, { fatal: false }).decode(bytes);
+    return new TextDecoder(label).decode(bytes);
   } catch {
-    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    return new TextDecoder("utf-8").decode(bytes);
   }
 }
 
-export function decodeQuotedPrintable(input: string, charset?: string) {
-  const unfolded = input.replace(/=\r?\n/g, "");
+function quotedPrintableBytes(value: string, headerMode = false) {
+  const source = (headerMode ? value.replace(/_/g, " ") : value).replace(/=\r?\n/g, "");
   const bytes: number[] = [];
-  for (let index = 0; index < unfolded.length; index += 1) {
-    const char = unfolded[index];
-    const hex = unfolded.slice(index + 1, index + 3);
-    if (char === "=" && /^[0-9A-Fa-f]{2}$/.test(hex)) {
-      bytes.push(Number.parseInt(hex, 16));
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index];
+    const hex = source.slice(index + 1, index + 3);
+    if (char === "=" && /^[0-9A-F]{2}$/i.test(hex)) {
+      bytes.push(parseInt(hex, 16));
       index += 2;
-      continue;
+    } else {
+      bytes.push(...new TextEncoder().encode(char));
     }
-    const code = char.charCodeAt(0);
-    if (code < 0x80) bytes.push(code);
-    else bytes.push(...Buffer.from(char, "utf8"));
   }
-  return decodeBytes(Uint8Array.from(bytes), charset);
+  return new Uint8Array(bytes);
 }
 
-function decodeBase64(input: string, charset?: string) {
-  const compact = input.replace(/[^A-Za-z0-9+/=_-]/g, "");
-  return decodeBytes(Buffer.from(compact, "base64"), charset);
-}
-
-export function looksQuotedPrintable(value: string) {
-  if (/=\r?\n/.test(value) && /=[0-9A-F]{2}/.test(value)) return true;
-  return (value.match(/=(?:3D|20|0A|0D|09|E2|C2|C3|5B|5D)/g)?.length ?? 0) >= 3;
+function decodeTransfer(body: string, encoding: string | undefined, charset: string | null) {
+  const kind = encoding?.trim().toLowerCase();
+  if (kind === "base64") return bytesToString(Buffer.from(body.replace(/\s+/g, ""), "base64"), charset);
+  if (kind === "quoted-printable") return bytesToString(quotedPrintableBytes(body), charset);
+  return body;
 }
 
 export function decodeEncodedWords(value: string) {
   return value
-    .replace(/(=\?[^?]+\?[BbQq]\?[^?]*\?=)\s+(?==\?[^?]+\?[BbQq]\?)/g, "$1")
-    .replace(/=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g, (_match, charset: string, encoding: string, text: string) => {
+    .replace(/\?=\s+=\?/g, "?==?")
+    .replace(/=\?([^?]+)\?([BQ])\?([^?]*)\?=/gi, (_match, charset: string, kind: string, text: string) => {
       try {
-        if (encoding.toUpperCase() === "B") return decodeBase64(text, charset);
-        return decodeQuotedPrintable(text.replace(/_/g, " "), charset);
+        const bytes = kind.toUpperCase() === "B" ? Buffer.from(text, "base64") : quotedPrintableBytes(text, true);
+        return bytesToString(bytes, charset);
       } catch {
         return text;
       }
     });
 }
 
-function splitHeaderBlock(raw: string): { headers: HeaderMap; body: string; headerCount: number } {
-  const normalized = raw.replace(/\r\n?/g, "\n");
-  const lines = normalized.split("\n");
-  const headers: HeaderMap = new Map();
-  let current: string | null = null;
-  let headerCount = 0;
-  let index = 0;
-  for (; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (line.trim() === "") {
-      index += 1;
-      break;
-    }
-    if (/^[ \t]/.test(line) && current) {
-      headers.set(current, `${headers.get(current) ?? ""} ${line.trim()}`);
-      continue;
-    }
-    const match = line.match(/^([A-Za-z0-9][A-Za-z0-9-]*)\s*:\s?(.*)$/);
-    if (!match) {
-      return { headers: new Map(), body: normalized, headerCount: 0 };
-    }
-    current = match[1].toLowerCase();
-    headerCount += 1;
-    headers.set(current, headers.has(current) && current !== "subject" ? `${headers.get(current)}, ${match[2]}` : match[2]);
-  }
-  return { headers, body: lines.slice(index).join("\n"), headerCount };
-}
-
-function headerParam(value: string | undefined, name: string) {
-  if (!value) return undefined;
-  const pattern = new RegExp(`(?:^|;)\\s*${name}\\*?\\s*=\\s*(?:"([^"]*)"|([^;\\s]+))`, "i");
-  const match = value.match(pattern);
-  const result = match?.[1] ?? match?.[2];
-  return result?.replace(/^utf-8''/i, "");
-}
-
-function decodeTransfer(body: string, encoding: string | undefined, charset: string | undefined) {
-  const mode = encoding?.trim().toLowerCase() ?? "";
-  if (mode === "base64") return decodeBase64(body, charset);
-  if (mode === "quoted-printable") return decodeQuotedPrintable(body, charset);
-  if (!mode && looksQuotedPrintable(body)) return decodeQuotedPrintable(body, charset);
-  return body;
-}
-
-function walkPart(raw: string, result: DecodedMimeEmail, depth: number) {
-  if (depth > MAX_MIME_DEPTH) return;
-  const { headers, body } = splitHeaderBlock(raw);
-  const contentType = headers.get("content-type") ?? "text/plain";
+function walk(part: MimePart, found: { text: string[]; html: string[]; types: string[] }, depth = 0) {
+  if (depth > 6) return;
+  const contentType = part.headers["content-type"] ?? "text/plain";
   const mediaType = contentType.split(";")[0].trim().toLowerCase();
-  const charset = headerParam(contentType, "charset");
-  const encoding = headers.get("content-transfer-encoding");
-  const disposition = headers.get("content-disposition")?.toLowerCase() ?? "";
-
+  found.types.push(mediaType);
   if (mediaType.startsWith("multipart/")) {
     const boundary = headerParam(contentType, "boundary");
     if (!boundary) return;
     const escaped = boundary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const sections = body.split(new RegExp(`^--${escaped}(?:--)?[ \\t]*$`, "m"));
-    for (const section of sections.slice(1)) {
-      const trimmed = section.replace(/^\n/, "");
-      if (trimmed.trim()) walkPart(trimmed, result, depth + 1);
+    const sections = part.body.split(new RegExp(`\\r?\\n?--${escaped}(?:--)?[ \\t]*\\r?\\n?`));
+    for (const section of sections) {
+      if (!section.trim()) continue;
+      walk(splitHeaders(section), found, depth + 1);
     }
     return;
   }
-
   if (mediaType === "message/rfc822") {
-    const inner = decodeTransfer(body, encoding, charset);
-    const innerHeaders = splitHeaderBlock(inner).headers;
-    const innerSubject = innerHeaders.get("subject");
-    if (innerSubject) result.innerSubjects.push(decodeEncodedWords(innerSubject).trim());
-    walkPart(inner, result, depth + 1);
+    walk(splitHeaders(decodeTransfer(part.body, part.headers["content-transfer-encoding"], null)), found, depth + 1);
     return;
   }
-
-  if (disposition.startsWith("attachment")) return;
-  if (mediaType === "text/plain") result.textParts.push(decodeTransfer(body, encoding, charset));
-  else if (mediaType === "text/html") result.htmlParts.push(decodeTransfer(body, encoding, charset));
+  if (/attachment/i.test(part.headers["content-disposition"] ?? "")) return;
+  const decoded = decodeTransfer(part.body, part.headers["content-transfer-encoding"], headerParam(contentType, "charset"));
+  if (mediaType === "text/html") found.html.push(decoded);
+  else if (mediaType === "text/plain") found.text.push(decoded);
 }
 
-export function looksLikeMime(raw: string) {
-  const head = raw.replace(/\r\n?/g, "\n").split("\n\n", 1)[0] ?? "";
-  if (!/^[A-Za-z0-9][A-Za-z0-9-]*\s*:/.test(head)) return false;
-  return /^(?:mime-version|content-type|content-transfer-encoding)\s*:/im.test(head)
-    || (/^from\s*:/im.test(head) && /^(?:subject|to|date)\s*:/im.test(head));
-}
-
-export function decodeMimeEmail(raw: string): DecodedMimeEmail {
-  const result: DecodedMimeEmail = { isMime: false, subject: "", innerSubjects: [], textParts: [], htmlParts: [] };
-  if (!raw || !looksLikeMime(raw)) return result;
-  const { headers, headerCount } = splitHeaderBlock(raw);
-  if (headerCount === 0) return result;
-  result.isMime = true;
-  result.subject = decodeEncodedWords(headers.get("subject") ?? "").trim();
-  walkPart(raw, result, 0);
-  return result;
+export function decodeMimeEmail(raw: string): DecodedEmail {
+  const root = splitHeaders(raw.replace(/^\uFEFF/, ""));
+  const found = { text: [] as string[], html: [] as string[], types: [] as string[] };
+  walk(root, found);
+  return {
+    from: decodeEncodedWords(root.headers.from ?? ""),
+    subject: decodeEncodedWords(root.headers.subject ?? ""),
+    text: found.text.join("\n").trim(),
+    html: found.html.join("\n").trim(),
+    decoded: found.text.length > 0 || found.html.length > 0,
+    parts: found.types,
+  };
 }
