@@ -335,6 +335,52 @@ async function bookableVariations(): Promise<CatalogVariation[] | null> {
   }
 }
 
+const variationVersionCache = new Map<string, { version: number; fetchedAt: number }>();
+
+/** Square requires service_variation_version on every booking segment; resolve it from the catalog when unknown. */
+async function resolveServiceVariationVersion(serviceVariationId: string): Promise<{ version: number | null; source: "provided" | "catalog_search" | "catalog_object" | "unresolved" }> {
+  const cached = variationVersionCache.get(serviceVariationId);
+  if (cached && Date.now() - cached.fetchedAt < CATALOG_TTL_MS) return { version: cached.version, source: "catalog_object" };
+  const fromSearch = (await bookableVariations())?.find((variation) => variation.id === serviceVariationId)?.version ?? null;
+  if (fromSearch !== null) return { version: fromSearch, source: "catalog_search" };
+  try {
+    const data = await squareRequest<{ object?: { type?: string; version?: number; is_deleted?: boolean } }>(`/catalog/object/${encodeURIComponent(serviceVariationId)}`);
+    const object = data.object;
+    if (object?.type === "ITEM_VARIATION" && !object.is_deleted && Number.isInteger(object.version)) {
+      variationVersionCache.set(serviceVariationId, { version: object.version!, fetchedAt: Date.now() });
+      return { version: object.version!, source: "catalog_object" };
+    }
+    logSquare("service_variation_version_invalid_object", { serviceVariationId: maskId(serviceVariationId), type: object?.type ?? null, isDeleted: object?.is_deleted ?? null, hasVersion: Number.isInteger(object?.version) });
+  } catch (error) {
+    logSquare("service_variation_version_lookup_failed", { serviceVariationId: maskId(serviceVariationId), error: error instanceof Error ? error.message.slice(0, 300) : String(error) });
+  }
+  return { version: null, source: "unresolved" };
+}
+
+type BookingPayload = {
+  location_id: string;
+  customer_id: string;
+  start_at: string;
+  appointment_segments: { duration_minutes: number; service_variation_id: string; service_variation_version: number | null; team_member_id: string }[];
+};
+
+/** Lists every required Square CreateBooking field that is missing or invalid. */
+export function invalidBookingFields(booking: BookingPayload) {
+  const problems: string[] = [];
+  if (!booking.location_id?.trim()) problems.push("booking.location_id");
+  if (!booking.customer_id?.trim()) problems.push("booking.customer_id");
+  if (!booking.start_at || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(booking.start_at) || !Number.isFinite(Date.parse(booking.start_at))) problems.push("booking.start_at");
+  if (!booking.appointment_segments?.length) problems.push("booking.appointment_segments");
+  booking.appointment_segments?.forEach((segment, index) => {
+    const prefix = `booking.appointment_segments[${index}]`;
+    if (!Number.isInteger(segment.duration_minutes) || segment.duration_minutes <= 0 || segment.duration_minutes > 1440) problems.push(`${prefix}.duration_minutes`);
+    if (!segment.service_variation_id?.trim()) problems.push(`${prefix}.service_variation_id`);
+    if (!Number.isInteger(segment.service_variation_version) || segment.service_variation_version! <= 0) problems.push(`${prefix}.service_variation_version`);
+    if (!segment.team_member_id?.trim()) problems.push(`${prefix}.team_member_id`);
+  });
+  return problems;
+}
+
 /** Exact (accent/case-insensitive) match of a Fresha service name to a bookable Square variation this technician can perform. */
 export async function matchFreshaServiceVariation(serviceName: string | null, teamMemberId: string) {
   if (!serviceName) return null;
@@ -431,32 +477,63 @@ export async function createFreshaSquareBooking(input: {
     fallbackCustomerName: usesFallbackCustomer ? customer.name : null,
   });
 
-  const createBooking = (customerId: string, serviceVariationId: string, serviceVariationVersion: number | null) =>
-    squareRequest<{ booking?: { id?: string } }>("/bookings", {
-      method: "POST",
-      body: JSON.stringify({
-        idempotency_key: idempotencyKey(input.eventKey, customerId, serviceVariationId),
-        booking: {
-          location_id: locationId,
-          customer_id: customerId,
-          start_at: input.startAt,
-          appointment_segments: [{
-            duration_minutes: input.durationMinutes,
-            service_variation_id: serviceVariationId,
-            ...(serviceVariationVersion !== null ? { service_variation_version: serviceVariationVersion } : {}),
-            team_member_id: teamMemberId,
-          }],
-          seller_note: sellerNote,
-        },
-      }),
-    });
+  const startAtUtc = new Date(startMs).toISOString();
+  const createBooking = async (customerId: string, serviceVariationId: string, knownVersion: number | null, attempt: "enriched" | "fallback") => {
+    const resolved = Number.isInteger(knownVersion) && knownVersion! > 0
+      ? { version: knownVersion, source: "provided" as const }
+      : await resolveServiceVariationVersion(serviceVariationId);
+    const booking: BookingPayload = {
+      location_id: locationId,
+      customer_id: customerId,
+      start_at: startAtUtc,
+      appointment_segments: [{
+        duration_minutes: Math.round(input.durationMinutes),
+        service_variation_id: serviceVariationId,
+        service_variation_version: resolved.version,
+        team_member_id: teamMemberId,
+      }],
+    };
+    const invalid = invalidBookingFields(booking);
+    const diagnostics = {
+      eventKey: input.eventKey.slice(0, 48),
+      attempt,
+      technician: input.technician,
+      startAt: startAtUtc,
+      startAtSource: input.startAt,
+      durationMinutes: booking.appointment_segments[0].duration_minutes,
+      locationId: maskId(locationId),
+      customerId: maskId(customerId),
+      serviceVariationId: maskId(serviceVariationId),
+      serviceVariationVersion: resolved.version,
+      serviceVariationVersionSource: resolved.source,
+      teamMemberId: maskId(teamMemberId),
+      invalidFields: invalid,
+    };
+    if (invalid.length) {
+      logSquare("create_booking_payload_invalid", diagnostics);
+      throw new FreshaSquareError(`Square booking payload is missing or has invalid fields: ${invalid.join(", ")}.`, 400, "MISSING_REQUIRED_PARAMETER");
+    }
+    logSquare("create_booking_payload_ready", diagnostics);
+    try {
+      return await squareRequest<{ booking?: { id?: string } }>("/bookings", {
+        method: "POST",
+        body: JSON.stringify({
+          idempotency_key: idempotencyKey(input.eventKey, customerId, serviceVariationId, String(resolved.version)),
+          booking: { ...booking, seller_note: sellerNote },
+        }),
+      });
+    } catch (error) {
+      if (error instanceof FreshaSquareError) logSquare("create_booking_square_rejected", { ...diagnostics, squareStatus: error.status ?? null, squareCode: error.code ?? null, error: error.message.slice(0, 300) });
+      throw error;
+    }
+  };
 
   let customerId = resolvedCustomer.customerId;
   let customerSource: FreshaCustomerSource = resolvedCustomer.source;
   let serviceVariationId = matchedService?.id ?? blockServiceVariationId;
   let result: { booking?: { id?: string } };
   try {
-    result = await createBooking(customerId, serviceVariationId, matchedService?.version ?? null);
+    result = await createBooking(customerId, serviceVariationId, matchedService?.version ?? null, "enriched");
   } catch (error) {
     const usedEnrichment = customerId !== blockCustomerId || serviceVariationId !== blockServiceVariationId;
     const retryable = error instanceof FreshaSquareError && (error.status === 400 || error.status === 404 || error.status === 409 || error.status === 422);
@@ -473,7 +550,7 @@ export async function createFreshaSquareBooking(input: {
     customerId = blockCustomerId;
     customerSource = "fallback_error";
     serviceVariationId = blockServiceVariationId;
-    result = await createBooking(customerId, serviceVariationId, null);
+    result = await createBooking(customerId, serviceVariationId, null, "fallback");
   }
   logSquare("create_block_succeeded", {
     eventKey: input.eventKey.slice(0, 48),
