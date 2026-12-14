@@ -210,17 +210,33 @@ function normalize(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
+function squareAuthMessage(status: number, code: string | undefined) {
+  const environment = process.env.SQUARE_ENVIRONMENT?.trim() || "production";
+  if (status === 401 || code === "UNAUTHORIZED" || code === "ACCESS_TOKEN_EXPIRED" || code === "ACCESS_TOKEN_REVOKED") {
+    return `Square rejected SQUARE_ACCESS_TOKEN (${code ?? "UNAUTHORIZED"}) for the ${environment} environment. The token is invalid, revoked, expired, or from the other environment — generate a new ${environment} access token in the Square Developer Dashboard and update the SQUARE_ACCESS_TOKEN variable.`;
+  }
+  if (status === 403 || code === "INSUFFICIENT_SCOPES" || code === "FORBIDDEN") {
+    return `Square token is missing permissions (${code ?? "FORBIDDEN"}). It needs APPOINTMENTS_READ and APPOINTMENTS_WRITE (plus APPOINTMENTS_ALL_READ/WRITE for all team members).`;
+  }
+  return null;
+}
+
 async function squareRequest<T>(path: string, method: "GET" | "PUT" = "GET", body?: unknown): Promise<T> {
+  const token = process.env.SQUARE_ACCESS_TOKEN?.trim();
+  if (!token) throw new Error("SQUARE_ACCESS_TOKEN is not configured.");
   const response = await fetch(`${squareBaseUrl()}${path}`, {
     method,
     cache: "no-store",
-    headers: { Authorization: `Bearer ${process.env.SQUARE_ACCESS_TOKEN}`, "Square-Version": SQUARE_API_VERSION, ...(body ? { "Content-Type": "application/json" } : {}) },
+    headers: { Authorization: `Bearer ${token}`, "Square-Version": SQUARE_API_VERSION, ...(body ? { "Content-Type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const details = Array.isArray(data.errors) ? data.errors.map((error: { detail?: string }) => error.detail).filter(Boolean).join("; ") : "";
-    throw new Error(details || `Square returned HTTP ${response.status}.`);
+    const errors: { code?: string; detail?: string; field?: string; category?: string }[] = Array.isArray(data.errors) ? data.errors : [];
+    const code = errors.find((error) => error.code)?.code;
+    console.error(JSON.stringify({ service: "admin-bookings", event: "square_api_error", method, path: path.split("?")[0], status: response.status, environment: process.env.SQUARE_ENVIRONMENT?.trim() ?? null, errors: errors.map((error) => ({ category: error.category ?? null, code: error.code ?? null, field: error.field ?? null, detail: error.detail?.slice(0, 300) ?? null })) }));
+    const details = errors.map((error) => error.detail).filter(Boolean).join("; ");
+    throw new Error(squareAuthMessage(response.status, code) ?? (details || `Square returned HTTP ${response.status}.`));
   }
   return data as T;
 }
