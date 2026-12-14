@@ -1,0 +1,30 @@
+.panel { display: flex; flex-direction: column; gap: 14px; margin-top: 18px; padding: 20px 22px; border: 1px solid var(--line); background: var(--paper); }
+.header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+.eyebrow { margin: 0 0 4px; color: var(--gold); font-size: 9px; letter-spacing: .14em; text-transform: uppercase; }
+.title { margin: 0; color: var(--ink); font: 20px Georgia, serif; }
+.count { color: var(--muted); font-size: 11px; }
+.note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.error { margin: 4px 0 0; color: #9b3d32; font-size: 12px; line-height: 1.5; }
+.list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.item { display: flex; gap: 18px; padding: 14px 0; border-top: 1px solid var(--line); }
+.when { display: flex; flex-direction: column; gap: 2px; min-width: 56px; }
+.when strong { color: var(--ink); font-size: 15px; font-variant-numeric: tabular-nums; }
+.when span { color: var(--muted); font-size: 11px; }
+.body { display: flex; flex: 1; flex-direction: column; gap: 4px; min-width: 0; }
+.row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.customer { color: var(--ink); font-size: 14px; font-weight: 600; }
+.meta { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.mono { font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+.badge { padding: 3px 8px; border: 1px solid currentColor; font-size: 10px; letter-spacing: .04em; white-space: nowrap; }
+.ok { color: #4d6b4f; }
+.pending { color: #9a7432; }
+.failed { color: #9b3d32; }
+.muted { color: var(--muted); }
+.services { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 0; padding: 8px 10px; background: rgba(0, 0, 0, .025); list-style: none; }
+.services li { display: flex; justify-content: space-between; gap: 12px; color: var(--ink); font-size: 12px; line-height: 1.5; }
+.total { padding-top: 4px; border-top: 1px dashed var(--line); font-weight: 600; }
+
+@media (max-width: 640px) {
+  .panel { padding: 16px; }
+  .item { gap: 12px; }
+}

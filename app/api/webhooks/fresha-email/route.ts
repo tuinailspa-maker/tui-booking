@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { parseFreshaEmail, resolveSpaTimeZone } from "@/data/freshaEmailParser";
+import { maskContact, maskName } from "@/data/freshaBookingDetails";
 import { decodeEncodedWords, decodeMimeEmail, looksLikeMime } from "@/data/freshaMime";
 import { containsFreshaSyncMarker } from "@/data/freshaLoopGuard";
 import { cancelFreshaSquareBooking, createFreshaSquareBooking, FreshaSquareError } from "@/data/freshaSquare";
@@ -9,6 +10,7 @@ import {
   getLatestFreshaBooking,
   markFreshaEventFailed,
   markFreshaEventProcessed,
+  updateFreshaEventCustomer,
 } from "@/data/freshaWebhookStore";
 import type { AppointmentSnapshot } from "@/data/freshaEmailParser";
 
@@ -184,7 +186,11 @@ export async function POST(request: Request) {
     const zone = resolveSpaTimeZone(process.env.SPA_TIMEZONE);
     if (zone.rejected.length) logEvent("time_zone_invalid", { rejected: zone.rejected, using: zone.timeZone });
     const timeZone = zone.timeZone;
-    const parsed = parseFreshaEmail(email, timeZone);
+    // The salon's own numbers appear in Fresha footers and must never be mistaken for the client's.
+    const salonPhones = [process.env.OWNER_PHONE_NUMBER, process.env.TWILIO_PHONE_NUMBER, process.env.TWILIO_FROM_NUMBER]
+      .map((value) => value?.trim())
+      .filter((value): value is string => Boolean(value));
+    const parsed = parseFreshaEmail(email, timeZone, new Date(), { excludedPhones: salonPhones });
     const normalizedEmail = `${email.subject}\n${email.text || email.html || email.raw}`.replace(/\s+/g, " ").trim().toLowerCase();
     const contentHash = createHash("sha256").update(normalizedEmail).digest("hex");
     // "v2" lets emails that the previous parser silently skipped (and marked processed) be resent; Square-side checks prevent duplicate blocks.
@@ -199,6 +205,22 @@ export async function POST(request: Request) {
       timeZone,
       diagnostics: parsed.diagnostics,
     });
+    logEvent("booking_details_parsed", {
+      eventKey,
+      customer: {
+        name: maskName(parsed.customer.name),
+        phone: maskContact(parsed.customer.phone),
+        email: maskContact(parsed.customer.email),
+        hidden: parsed.customer.hidden,
+      },
+      services: parsed.services.map((service) => ({
+        name: service.name,
+        durationMinutes: service.durationMinutes,
+        priceCents: service.priceCents,
+        currency: service.currency,
+      })),
+      diagnostics: parsed.detailsDiagnostics,
+    });
 
     const details = {
       eventKey,
@@ -210,6 +232,10 @@ export async function POST(request: Request) {
       oldTechnician: parsed.oldAppointment.technician,
       oldStartAt: parsed.oldAppointment.startAt,
       oldDurationMinutes: parsed.oldAppointment.durationMinutes,
+      customerName: parsed.customer.name,
+      customerPhone: parsed.customer.phone,
+      customerEmail: parsed.customer.email,
+      services: parsed.services,
     };
     const claim = await claimFreshaEvent(details);
     logEvent("event_claim", { eventKey, claim });
@@ -303,6 +329,20 @@ export async function POST(request: Request) {
         }
       }
 
+      // Reschedule emails often omit the client and services; reuse what the original booking email gave us.
+      const inherited = parsed.eventType === "BOOKING_RESCHEDULED" && latest;
+      const customer = {
+        name: parsed.customer.name ?? (inherited ? latest.customer_name : null),
+        phone: parsed.customer.phone ?? (inherited ? latest.customer_phone : null),
+        email: parsed.customer.email ?? (inherited ? latest.customer_email : null),
+        hidden: parsed.customer.hidden,
+      };
+      const services = parsed.services.length ? parsed.services : inherited ? latest.services ?? [] : [];
+      if (inherited && (customer.name !== parsed.customer.name || services !== parsed.services)) {
+        await updateFreshaEventCustomer(eventKey, { customer, services });
+        logEvent("booking_details_inherited", { eventKey, customer: maskName(customer.name), services: services.map((service) => service.name) });
+      }
+
       const squareResult = await createFreshaSquareBooking({
         eventKey,
         eventType: parsed.eventType === "BOOKING_RESCHEDULED" ? parsed.eventType : "BOOKING_CREATED",
@@ -310,8 +350,12 @@ export async function POST(request: Request) {
         startAt: target.startAt!,
         durationMinutes: target.durationMinutes!,
         bookingReference: parsed.bookingReference,
+        customer,
+        services,
       });
-      await markFreshaEventProcessed(eventKey, squareResult.bookingId);
+      await markFreshaEventProcessed(eventKey, squareResult.bookingId, squareResult.created
+        ? { squareCustomerId: squareResult.squareCustomerId, squareCustomerSource: squareResult.squareCustomerSource, sellerNote: squareResult.sellerNote }
+        : {});
       logEvent(squareResult.created ? "new_square_block_created" : squareResult.occupied ? "new_square_slot_already_occupied" : "new_square_block_already_present", {
         eventKey,
         eventType: parsed.eventType,

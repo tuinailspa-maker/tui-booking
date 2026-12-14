@@ -1,3 +1,5 @@
+import { extractFreshaBookingDetails, type FreshaCustomer, type FreshaDetailsDiagnostics, type FreshaService } from "@/data/freshaBookingDetails";
+
 export type FreshaEventType = "BOOKING_CREATED" | "BOOKING_RESCHEDULED" | "BOOKING_CANCELLED";
 
 export type AppointmentSnapshot = {
@@ -27,7 +29,10 @@ export type ParsedFreshaEvent = {
   bookingReference: string | null;
   appointment: AppointmentSnapshot;
   oldAppointment: AppointmentSnapshot;
+  customer: FreshaCustomer;
+  services: FreshaService[];
   diagnostics: FreshaParseDiagnostics;
+  detailsDiagnostics: FreshaDetailsDiagnostics;
 };
 
 type Language = "en" | "fr";
@@ -459,9 +464,10 @@ function extractReference(text: string) {
 }
 
 export function parseFreshaEmail(
-  input: { subject?: string; text?: string; html?: string; raw?: string },
+  input: { subject?: string; text?: string; html?: string; raw?: string; from?: string },
   timeZone: string,
   now: Date = new Date(),
+  options: { excludedEmails?: string[]; excludedPhones?: string[] } = {},
 ): ParsedFreshaEvent {
   const plain = input.text?.trim() ?? "";
   const html = input.html?.trim() ?? "";
@@ -477,6 +483,14 @@ export function parseFreshaEmail(
   const { slots, dates, times } = buildSlots(body, language, timeZone, now);
   const slotsWithTime = slots.filter((slot) => slot.start);
   const firstTechnician = pickTechnician(body, null).technician;
+  // Customer names keep their accents (e.g. "Hằng"), so details come from the un-normalized body.
+  const senderEmail = input.from?.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
+  const details = extractFreshaBookingDetails(stripForwardedHeaders(tidy(rawBody)).text, {
+    subject: tidy(input.subject ?? ""),
+    technicians: configuredTechnicians(),
+    excludedEmails: [...(options.excludedEmails ?? []), ...(senderEmail ? [senderEmail] : [])],
+    excludedPhones: options.excludedPhones,
+  });
 
   const diagnostics: FreshaParseDiagnostics = {
     bodySource,
@@ -502,7 +516,16 @@ export function parseFreshaEmail(
     if (!times.length) diagnostics.missing.push("time");
     if (dates.length && times.length && !appointment.startAt) diagnostics.missing.push("start_at (date/time could not be combined or converted in the spa time zone)");
     if (!appointment.durationMinutes) diagnostics.missing.push("duration (no time range like 12:15 - 12:30 and no explicit duration)");
-    return { eventType, bookingReference: reference, appointment, oldAppointment, diagnostics };
+    return {
+      eventType,
+      bookingReference: reference,
+      appointment,
+      oldAppointment,
+      customer: details.customer,
+      services: details.services,
+      diagnostics,
+      detailsDiagnostics: details.diagnostics,
+    };
   };
 
   if (eventType === "BOOKING_RESCHEDULED") {
