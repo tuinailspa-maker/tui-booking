@@ -1,6 +1,7 @@
 export type DecodedEmail = {
   from: string;
   subject: string;
+  date: string;
   text: string;
   html: string;
   decoded: boolean;
@@ -112,6 +113,7 @@ export function decodeMimeEmail(raw: string): DecodedEmail {
   return {
     from: decodeEncodedWords(root.headers.from ?? ""),
     subject: decodeEncodedWords(root.headers.subject ?? ""),
+    date: (root.headers.date ?? "").trim(),
     text: found.text.join("\n").trim(),
     html: found.html.join("\n").trim(),
     decoded: found.text.length > 0 || found.html.length > 0,

@@ -22,6 +22,7 @@ type EmailPayload = {
   text: string;
   html: string;
   raw: string;
+  sentAt: string;
   format: "form" | "json" | "mime" | "html" | "text";
   mimeParts: string[];
 };
@@ -63,7 +64,19 @@ function payloadFields(source: Record<string, unknown>) {
     text: firstString(source.text, source.plain, source.body_text, source.email_text),
     html: firstString(source.html, source.body_html),
     raw: firstString(source.raw, source.email, source.body, source.content),
+    sentAt: firstString(
+      source.receivedAt, source.received_at, source.sentAt, source.sent_at, source.date, source.timestamp,
+      headers.date, headers.Date,
+    ),
   };
+}
+
+// Weekday-only dates ("Monday, 1:15 PM") are resolved relative to when the email was sent, not when it reached us.
+function referenceDate(sentAt: string, received: Date) {
+  const numeric = /^\d{10,13}$/.test(sentAt) ? Number(sentAt) * (sentAt.length === 10 ? 1000 : 1) : NaN;
+  const parsed = Number.isFinite(numeric) ? new Date(numeric) : sentAt ? new Date(sentAt) : null;
+  const usableDate = parsed && !Number.isNaN(parsed.getTime()) && Math.abs(parsed.getTime() - received.getTime()) < 30 * 24 * 60 * 60_000;
+  return usableDate ? { now: parsed, source: "email_date" as const } : { now: received, source: sentAt ? "received_invalid_email_date" as const : "received" as const };
 }
 
 async function readEmailPayload(request: Request): Promise<EmailPayload> {
@@ -96,18 +109,20 @@ async function readEmailPayload(request: Request): Promise<EmailPayload> {
     fields.text ||= nestedFields.text;
     fields.html ||= nestedFields.html;
     fields.raw ||= nestedFields.raw;
+    fields.sentAt ||= nestedFields.sentAt || request.headers.get("x-email-date")?.trim() || "";
     return withDecodedMime({ ...fields, raw: fields.raw || fields.text || fields.html || raw, format: "json", mimeParts: [] });
   }
 
   const headerSubject = request.headers.get("x-email-subject") ?? "";
   const headerFrom = request.headers.get("x-email-from") ?? "";
+  const sentAt = request.headers.get("x-email-date")?.trim() ?? "";
   if (looksLikeMime(raw)) {
-    return withDecodedMime({ from: headerFrom, subject: headerSubject, text: "", html: "", raw, format: "mime", mimeParts: [] });
+    return withDecodedMime({ from: headerFrom, subject: headerSubject, text: "", html: "", raw, sentAt, format: "mime", mimeParts: [] });
   }
   if (contentType.includes("text/html") || /^\s*<(?:!doctype|html|body|div|table|p)\b/i.test(raw)) {
-    return { from: headerFrom, subject: headerSubject, text: "", html: raw, raw, format: "html", mimeParts: [] };
+    return { from: headerFrom, subject: headerSubject, text: "", html: raw, raw, sentAt, format: "html", mimeParts: [] };
   }
-  return { from: headerFrom, subject: headerSubject, text: raw.trim(), html: "", raw, format: "text", mimeParts: [] };
+  return { from: headerFrom, subject: headerSubject, text: raw.trim(), html: "", raw, sentAt, format: "text", mimeParts: [] };
 }
 
 function withDecodedMime(payload: EmailPayload): EmailPayload {
@@ -119,6 +134,7 @@ function withDecodedMime(payload: EmailPayload): EmailPayload {
     ...payload,
     format: payload.format === "mime" ? "mime" : payload.format,
     from: payload.from || decoded.from,
+    sentAt: payload.sentAt || decoded.date,
     subject: subject || decoded.subject,
     text: rawIsBody || !payload.text ? decoded.text : payload.text,
     html: rawIsBody || !payload.html ? decoded.html : payload.html,
@@ -190,7 +206,8 @@ export async function POST(request: Request) {
     const salonPhones = [process.env.OWNER_PHONE_NUMBER, process.env.TWILIO_PHONE_NUMBER, process.env.TWILIO_FROM_NUMBER]
       .map((value) => value?.trim())
       .filter((value): value is string => Boolean(value));
-    const parsed = parseFreshaEmail(email, timeZone, new Date(), { excludedPhones: salonPhones });
+    const reference = referenceDate(email.sentAt, new Date());
+    const parsed = parseFreshaEmail(email, timeZone, reference.now, { excludedPhones: salonPhones });
     const normalizedEmail = `${email.subject}\n${email.text || email.html || email.raw}`.replace(/\s+/g, " ").trim().toLowerCase();
     const contentHash = createHash("sha256").update(normalizedEmail).digest("hex");
     // "v2" lets emails that the previous parser silently skipped (and marked processed) be resent; Square-side checks prevent duplicate blocks.
@@ -203,6 +220,7 @@ export async function POST(request: Request) {
       appointment: parsed.appointment,
       oldAppointment: parsed.oldAppointment,
       timeZone,
+      referenceDate: { source: reference.source, at: reference.now.toISOString() },
       diagnostics: parsed.diagnostics,
     });
     logEvent("booking_details_parsed", {

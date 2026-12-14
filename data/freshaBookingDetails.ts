@@ -40,6 +40,8 @@ const MONTH_WORD = /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|ja
 
 const TIME_RANGE = /(\d{1,2})[:h.](\d{2})\s*([ap])?\.?\s?m?\.?\s*(?:-|–|—|to|à|a|au)\s*(\d{1,2})[:h.](\d{2})\s*([ap])?\.?\s?m?\.?/i;
 const SINGLE_TIME = /\b\d{1,2}[:h]\d{2}\s*(?:[ap]\.?\s?m\.?)?/gi;
+// "à 9h" / "lundi 14 h" is a start time, not a 9-hour service; same anchors as the parser's hour-only times.
+const HOUR_ONLY_TIME = /(?<=(?:^|[\s,])(?:a|à|@|vers|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)[\s,]+)(?:[01]?\d|2[0-3])\s?h\b(?!\s?\d)/gi;
 const DURATION = /\b(\d{1,2})\s*(?:h|hr|hrs|hour|hours|heure|heures)(?![a-z])(?:\s*(?:and\s+|et\s+)?(\d{1,2})\s*(?:m|min|mins|minute|minutes)(?![a-z]))?|\b(\d{1,3})\s*(?:m|min|mins|minute|minutes)(?![a-z])/i;
 const PRICE = /(?:(CA\$|C\$|US\$|CAD\s?\$?|\$|€)\s?(\d{1,4}(?:[.,]\d{1,2})?))|(?:(\d{1,4}(?:[.,]\d{1,2})?)\s?(\$|€|CAD|EUR)(?![a-z]))/i;
 
@@ -105,7 +107,7 @@ function lineDuration(line: string) {
     const elapsed = end - start;
     if (elapsed >= 5 && elapsed <= 12 * 60) return elapsed;
   }
-  const withoutTimes = line.replace(TIME_RANGE, " ").replace(SINGLE_TIME, " ");
+  const withoutTimes = line.replace(TIME_RANGE, " ").replace(SINGLE_TIME, " ").replace(HOUR_ONLY_TIME, " ");
   const duration = DURATION.exec(withoutTimes);
   if (!duration) return null;
   const minutes = duration[3] ? Number(duration[3]) : Number(duration[1]) * 60 + Number(duration[2] ?? 0);
@@ -125,6 +127,7 @@ function serviceNameFrom(line: string, technicians: string[]) {
   let value = line
     .replace(TIME_RANGE, " ")
     .replace(SINGLE_TIME, " ")
+    .replace(HOUR_ONLY_TIME, " ")
     .replace(new RegExp(DURATION.source, "gi"), " ")
     .replace(new RegExp(PRICE.source, "gi"), " ")
     .replace(/\b(?:with|avec|by|par)\s+[\p{L}\d ]{1,30}$/iu, " ")

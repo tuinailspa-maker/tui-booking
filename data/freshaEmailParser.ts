@@ -21,6 +21,8 @@ export type FreshaParseDiagnostics = {
   yearInferred: boolean;
   durationSource: "range" | "explicit" | "inherited" | "services" | "default" | "none";
   relativeDate: "today" | "tomorrow" | null;
+  weekdayDate: { weekday: string; offsetDays: number; rolledForwardWeek: boolean } | null;
+  servicesDuration: { services: number; withDuration: number; totalMinutes: number; used: boolean } | null;
   technicianSource: "context" | "mention" | "none";
   sectionMode: "labels" | "from_to" | "sequence" | "single";
   missing: string[];
@@ -46,6 +48,7 @@ type CalendarDate = {
   endIndex: number;
   yearInferred: boolean;
   relative?: "today" | "tomorrow";
+  weekday?: { name: string; offsetDays: number; rolledForwardWeek: boolean };
 };
 type ClockTime = { hour: number; minute: number; index: number; endIndex: number };
 type Duration = { minutes: number; index: number; endIndex: number };
@@ -262,6 +265,25 @@ function localCalendarDay(now: Date, timeZone: string, offsetDays: number) {
 
 const RELATIVE_DATE = /\b(today|tonight|tomorrow|aujourd['’ ]?hui|ce soir|demain)\b/gi;
 
+const WEEKDAY_NAMES = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const WEEKDAYS: Record<string, number> = {
+  sunday: 0, sun: 0, dimanche: 0, dim: 0,
+  monday: 1, mon: 1, lundi: 1, lun: 1,
+  tuesday: 2, tue: 2, tues: 2, mardi: 2, mar: 2,
+  wednesday: 3, wed: 3, mercredi: 3, mer: 3,
+  thursday: 4, thu: 4, thur: 4, thurs: 4, jeudi: 4, jeu: 4,
+  friday: 5, fri: 5, vendredi: 5, ven: 5,
+  saturday: 6, sat: 6, samedi: 6, sam: 6,
+};
+const WEEKDAY_WITH_TIME = new RegExp(
+  `\\b(${Object.keys(WEEKDAYS).sort((left, right) => right.length - left.length).join("|")})\\b\\.?` +
+    `(?=[\\s,]*(?:at\\s+|a\\s+|@\\s*|-\\s*)?(?:1\\d|2[0-3]|0?[1-9])(?:\\s?[:.h]\\s?[0-5]\\d|\\s?h\\b|\\s*[ap]\\.?\\s?m\\b))`,
+  "gi",
+);
+// A same-day weekday whose time is this far before the email was sent means next week's occurrence.
+// The grace keeps a just-booked slot (or a delayed forward) from jumping a week ahead.
+const SAME_DAY_GRACE_MS = 2 * 60 * 60_000;
+
 function collectDates(text: string, language: Language, now: Date, timeZone: string = DEFAULT_TIME_ZONE): CalendarDate[] {
   const found: CalendarDate[] = [];
   // Fresha's notification emails often say "Today, 1:15 PM" / "Demain à 13 h 15" instead of a calendar date.
@@ -302,6 +324,30 @@ function collectDates(text: string, language: Language, now: Date, timeZone: str
     add(match, match[3] ? Number(match[3]) : null, month, Number(match[1]));
   }
 
+  // "Monday, 1:15 PM" / "lundi à 13 h 15": only a weekday followed by a time counts, so "Mar 14" (March) or a
+  // weekday that merely prefixes a full date ("Monday, 14 Dec 2026") is left to the calendar-date matchers above.
+  const reference = localCalendarDay(now, timeZone, 0);
+  if (reference) {
+    const referenceDow = new Date(Date.UTC(reference.year, reference.month, reference.day)).getUTCDay();
+    for (const match of text.matchAll(WEEKDAY_WITH_TIME)) {
+      const index = match.index ?? 0;
+      const endIndex = index + match[1].length;
+      const nearby = found.some((date) => date.index < endIndex + 40 && date.endIndex > index - 5);
+      if (nearby) continue;
+      const target = WEEKDAYS[match[1].toLowerCase()];
+      const offsetDays = (target - referenceDow + 7) % 7;
+      const resolved = localCalendarDay(now, timeZone, offsetDays);
+      if (!resolved) continue;
+      found.push({
+        ...resolved,
+        index,
+        endIndex,
+        yearInferred: false,
+        weekday: { name: WEEKDAY_NAMES[target], offsetDays, rolledForwardWeek: false },
+      });
+    }
+  }
+
   found.sort((left, right) => left.index - right.index || (right.endIndex - right.index) - (left.endIndex - left.index));
   const result: CalendarDate[] = [];
   for (const date of found) {
@@ -329,6 +375,9 @@ function collectTimes(text: string): ClockTime[] {
   }
   for (const match of text.matchAll(/(?<![:\d])\b([01]?\d|2[0-3]):([0-5]\d)\b(?!:\d)/g)) push(match, Number(match[1]), Number(match[2]));
   for (const match of text.matchAll(/(?<![:\d])\b([01]?\d|2[0-3])\s?h\s?([0-5]\d)\b(?!\s*min)/gi)) push(match, Number(match[1]), Number(match[2]));
+  // Hour-only French times ("à 9h", "lundi 14 h") need an anchor word; a bare "1h" is a service duration.
+  const hourOnly = /(?<=(?:^|[\s,])(?:a|à|@|vers|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)[\s,]+)([01]?\d|2[0-3])\s?h\b(?!\s?\d)/gi;
+  for (const match of text.matchAll(hourOnly)) push(match, Number(match[1]), 0);
 
   found.sort((left, right) => left.index - right.index || (right.endIndex - right.index) - (left.endIndex - left.index));
   const result: ClockTime[] = [];
@@ -427,7 +476,17 @@ function buildSlots(text: string, language: Language, timeZone: string, now: Dat
         durationSource = "explicit";
       }
     }
-    slots.push({ date, start, durationMinutes, durationSource, startIso: start ? localDateTimeToIso(date, start, timeZone) : null });
+    let slotDate = date;
+    let startIso = start ? localDateTimeToIso(date, start, timeZone) : null;
+    if (start && startIso && date.weekday?.offsetDays === 0 && Date.parse(startIso) < now.getTime() - SAME_DAY_GRACE_MS) {
+      const nextWeek = localCalendarDay(now, timeZone, 7);
+      if (nextWeek) {
+        slotDate = { ...date, ...nextWeek, weekday: { ...date.weekday, offsetDays: 7, rolledForwardWeek: true } };
+        dates[dateIndex] = slotDate;
+        startIso = localDateTimeToIso(slotDate, start, timeZone);
+      }
+    }
+    slots.push({ date: slotDate, start, durationMinutes, durationSource, startIso });
   });
   return { slots, dates, times };
 }
@@ -618,16 +677,45 @@ export function parseFreshaEmail(
     durationSource: "none",
     technicianSource: "none",
     relativeDate: dates.find((date) => date.relative)?.relative ?? null,
+    weekdayDate: null,
+    servicesDuration: null,
     sectionMode: "single",
     missing: [],
   };
-  const servicesTotal = details.services.reduce((total, service) => total + (service.durationMinutes ?? 0), 0);
+  const validServiceDurations = details.services
+    .map((service) => service.durationMinutes)
+    .filter((minutes): minutes is number => minutes !== null && minutes >= 5 && minutes <= 12 * 60);
+  const servicesTotal = validServiceDurations.reduce((total, minutes) => total + minutes, 0);
+  const servicesTotalValid = servicesTotal >= 5 && servicesTotal <= 12 * 60;
+  // Every listed service carries its own duration ("Pedicure 30min", "Nail art 15min"), so the visit lasts their sum.
+  const summable = details.services.length > 1 && validServiceDurations.length === details.services.length && servicesTotalValid;
+  if (details.services.length) {
+    diagnostics.servicesDuration = {
+      services: details.services.length,
+      withDuration: validServiceDurations.length,
+      totalMinutes: servicesTotal,
+      used: false,
+    };
+  }
   const finish = (appointment: AppointmentSnapshot, oldAppointment: AppointmentSnapshot, primary: SnapshotResult): ParsedFreshaEvent => {
     diagnostics.yearInferred = primary.yearInferred;
     diagnostics.durationSource = primary.snapshot.durationMinutes === null ? "none" : primary.durationSource === "none" ? "inherited" : primary.durationSource;
     diagnostics.technicianSource = primary.technicianSource;
+    const weekdayDate = dates.find((date) => date.weekday)?.weekday;
+    if (weekdayDate) diagnostics.weekdayDate = { weekday: weekdayDate.name, offsetDays: weekdayDate.offsetDays, rolledForwardWeek: weekdayDate.rolledForwardWeek };
+    // A "12:15 - 13:00" range is the booked total and wins. Otherwise an explicit "30min" near the date is often
+    // just the first service's line, so the per-service sum replaces it when it is larger.
+    if (
+      appointment.startAt &&
+      summable &&
+      primary.durationSource !== "range" &&
+      (appointment.durationMinutes === null || appointment.durationMinutes < servicesTotal)
+    ) {
+      appointment.durationMinutes = servicesTotal;
+      diagnostics.durationSource = "services";
+    }
     if (appointment.startAt && !appointment.durationMinutes) {
-      if (servicesTotal >= 5 && servicesTotal <= 12 * 60) {
+      if (servicesTotalValid) {
         appointment.durationMinutes = servicesTotal;
         diagnostics.durationSource = "services";
       } else if (eventType === "BOOKING_CREATED") {
@@ -636,6 +724,7 @@ export function parseFreshaEmail(
         diagnostics.durationSource = "default";
       }
     }
+    if (diagnostics.servicesDuration) diagnostics.servicesDuration.used = diagnostics.durationSource === "services";
     if (!appointment.technician) diagnostics.missing.push(`technician (expected one of: ${configuredTechnicians().join(", ")})`);
     if (!dates.length) diagnostics.missing.push("date");
     if (!times.length) diagnostics.missing.push("time");
