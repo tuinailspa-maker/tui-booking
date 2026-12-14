@@ -300,8 +300,8 @@ type CatalogVariation = { id: string; version: number | null; itemName: string; 
 const CATALOG_TTL_MS = 10 * 60_000;
 let catalogCache: { fetchedAt: number; variations: CatalogVariation[] } | null = null;
 
-async function bookableVariations(): Promise<CatalogVariation[] | null> {
-  if (catalogCache && Date.now() - catalogCache.fetchedAt < CATALOG_TTL_MS) return catalogCache.variations;
+async function bookableVariations(fresh = false): Promise<CatalogVariation[] | null> {
+  if (!fresh && catalogCache && Date.now() - catalogCache.fetchedAt < CATALOG_TTL_MS) return catalogCache.variations;
   try {
     const variations: CatalogVariation[] = [];
     let cursor: string | undefined;
@@ -359,6 +359,66 @@ async function resolveServiceVariationVersion(serviceVariationId: string, fresh 
     logSquare("service_variation_version_lookup_failed", { serviceVariationId: maskId(serviceVariationId), error: error instanceof Error ? error.message.slice(0, 300) : String(error) });
   }
   return { version: null, source: "unresolved" };
+}
+
+type BlockVariationSource = "configured_catalog_search" | "configured_catalog_object" | "configured_item_variation" | "catalog_name_match" | "catalog_any_bookable" | "unresolved";
+const BLOCK_NAME_PATTERN = /\b(fresha|block(ed)?|blocage|bloqu\w*|reserv\w*|r[eé]serv\w*|busy|hold|occup\w*|kh[oó]a)\b/i;
+
+/**
+ * Resolves the Square variation used to block a Fresha slot. The configured
+ * SQUARE_FRESHA_BLOCK_SERVICE_VARIATION_ID can be deleted or recreated in Square
+ * (GET /catalog/object -> 404); in that case a replacement is picked from the catalog.
+ */
+async function resolveBlockServiceVariation(configuredId: string, teamMemberId: string, fresh = false): Promise<{ id: string | null; version: number | null; source: BlockVariationSource; name: string | null }> {
+  const variations = await bookableVariations(fresh);
+  const configured = variations?.find((variation) => variation.id === configuredId);
+  if (configured?.version) return { id: configured.id, version: configured.version, source: "configured_catalog_search", name: `${configured.itemName} / ${configured.variationName}` };
+
+  let notFoundReason = "not_in_bookable_catalog";
+  try {
+    const data = await squareRequest<{
+      object?: { type?: string; id?: string; version?: number; is_deleted?: boolean; item_data?: { variations?: { id?: string; version?: number; is_deleted?: boolean }[] } };
+    }>(`/catalog/object/${encodeURIComponent(configuredId)}`);
+    const object = data.object;
+    if (object?.type === "ITEM_VARIATION" && !object.is_deleted && Number.isInteger(object.version)) {
+      variationVersionCache.set(configuredId, { version: object.version!, fetchedAt: Date.now() });
+      return { id: configuredId, version: object.version!, source: "configured_catalog_object", name: null };
+    }
+    // The env var sometimes holds the parent ITEM id instead of its variation id.
+    const firstVariation = object?.type === "ITEM" && !object.is_deleted ? object.item_data?.variations?.find((variation) => variation.id && !variation.is_deleted && Number.isInteger(variation.version)) : undefined;
+    if (firstVariation) {
+      logSquare("block_service_variation_configured_is_item", { configuredId: maskId(configuredId), serviceVariationId: maskId(firstVariation.id) });
+      return { id: firstVariation.id!, version: firstVariation.version!, source: "configured_item_variation", name: null };
+    }
+    notFoundReason = object?.is_deleted ? "deleted" : `unexpected_type_${object?.type ?? "none"}`;
+  } catch (error) {
+    notFoundReason = error instanceof FreshaSquareError && error.status === 404 ? "catalog_object_404" : "catalog_object_lookup_failed";
+    if (notFoundReason !== "catalog_object_404") {
+      logSquare("block_service_variation_lookup_failed", { configuredId: maskId(configuredId), status: error instanceof FreshaSquareError ? error.status ?? null : null, error: error instanceof Error ? error.message.slice(0, 300) : String(error) });
+    }
+  }
+
+  const usable = (variations ?? []).filter((variation) => variation.version && (!variation.teamMemberIds?.length || variation.teamMemberIds.includes(teamMemberId)));
+  const preferredName = process.env.SQUARE_FRESHA_BLOCK_SERVICE_NAME?.trim();
+  const label = (variation: CatalogVariation) => `${variation.itemName} ${variation.variationName}`;
+  const byConfiguredName = preferredName ? usable.find((variation) => normalizeTechnicianName(label(variation)).includes(normalizeTechnicianName(preferredName))) : undefined;
+  const byKeyword = usable.find((variation) => BLOCK_NAME_PATTERN.test(label(variation)));
+  const replacement = byConfiguredName ?? byKeyword ?? usable[0];
+  const source: BlockVariationSource = byConfiguredName || byKeyword ? "catalog_name_match" : replacement ? "catalog_any_bookable" : "unresolved";
+
+  logSquare("block_service_variation_not_found", {
+    configuredId: maskId(configuredId),
+    reason: notFoundReason,
+    catalogCount: variations?.length ?? null,
+    usableForTechnician: usable.length,
+    replacementId: maskId(replacement?.id),
+    replacementName: replacement ? `${replacement.itemName}${replacement.variationName ? ` / ${replacement.variationName}` : ""}` : null,
+    replacementSource: source,
+    hint: "Update SQUARE_FRESHA_BLOCK_SERVICE_VARIATION_ID to a current bookable variation id (or set SQUARE_FRESHA_BLOCK_SERVICE_NAME).",
+  });
+  return replacement
+    ? { id: replacement.id, version: replacement.version, source, name: `${replacement.itemName} / ${replacement.variationName}` }
+    : { id: null, version: null, source: "unresolved", name: null };
 }
 
 type BookingPayload = {
@@ -482,9 +542,20 @@ export async function createFreshaSquareBooking(input: {
   });
 
   const startAtUtc = new Date(startMs).toISOString();
-  const createBooking = async (customerId: string, serviceVariationId: string, knownVersion: number | null, attempt: "enriched" | "fallback") => {
+  const resolveBlock = async (fresh: boolean) => {
+    const block = await resolveBlockServiceVariation(blockServiceVariationId, teamMemberId, fresh);
+    if (!block.id) {
+      throw new FreshaSquareError(
+        "SQUARE_FRESHA_BLOCK_SERVICE_VARIATION_ID was not found in the Square Catalog and no bookable replacement variation is available for this technician.",
+        404,
+        "NOT_FOUND",
+      );
+    }
+    return block;
+  };
+  const createBooking = async (customerId: string, serviceVariationId: string, knownVersion: number | null, attempt: "enriched" | "fallback", variationSource?: string) => {
     const resolved = Number.isInteger(knownVersion) && knownVersion! > 0
-      ? { version: knownVersion, source: "provided" as const }
+      ? { version: knownVersion, source: (variationSource ?? "provided") as string }
       : await resolveServiceVariationVersion(serviceVariationId, attempt === "fallback");
     const booking: BookingPayload = {
       location_id: locationId,
@@ -534,12 +605,20 @@ export async function createFreshaSquareBooking(input: {
 
   let customerId = resolvedCustomer.customerId;
   let customerSource: FreshaCustomerSource = resolvedCustomer.source;
-  let serviceVariationId = matchedService?.id ?? blockServiceVariationId;
+  let serviceMatched = Boolean(matchedService);
+  let serviceVariationId = blockServiceVariationId;
   let result: { booking?: { id?: string } };
   try {
-    result = await createBooking(customerId, serviceVariationId, matchedService?.version ?? null, "enriched");
+    if (matchedService) {
+      serviceVariationId = matchedService.id;
+      result = await createBooking(customerId, serviceVariationId, matchedService.version ?? null, "enriched");
+    } else {
+      const block = await resolveBlock(false);
+      serviceVariationId = block.id!;
+      result = await createBooking(customerId, serviceVariationId, block.version, "enriched", `block_${block.source}`);
+    }
   } catch (error) {
-    const usedEnrichment = customerId !== blockCustomerId || serviceVariationId !== blockServiceVariationId;
+    const usedEnrichment = customerId !== blockCustomerId || serviceMatched;
     const retryable = error instanceof FreshaSquareError && (error.status === 400 || error.status === 404 || error.status === 409 || error.status === 422);
     // Without enrichment, a 400 can still come from a cached service_variation_version; retry once with a fresh catalog version.
     const staleVersionSuspected = error instanceof FreshaSquareError && error.status === 400;
@@ -555,8 +634,10 @@ export async function createFreshaSquareBooking(input: {
     });
     customerId = blockCustomerId;
     customerSource = "fallback_error";
-    serviceVariationId = blockServiceVariationId;
-    result = await createBooking(customerId, serviceVariationId, null, "fallback");
+    serviceMatched = false;
+    const block = await resolveBlock(true);
+    serviceVariationId = block.id!;
+    result = await createBooking(customerId, serviceVariationId, block.version, "fallback", `block_${block.source}`);
   }
   logSquare("create_block_succeeded", {
     eventKey: input.eventKey.slice(0, 48),
@@ -567,7 +648,7 @@ export async function createFreshaSquareBooking(input: {
     customerId: maskId(customerId),
     customerSource,
     serviceVariationId: maskId(serviceVariationId),
-    serviceMatched: serviceVariationId !== blockServiceVariationId,
+    serviceMatched,
   });
   if (!result.booking?.id) logSquare("create_block_missing_id", { eventKey: input.eventKey.slice(0, 48) });
   return {
