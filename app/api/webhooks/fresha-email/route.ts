@@ -10,7 +10,7 @@ import {
   markFreshaEventFailed,
   markFreshaEventProcessed,
 } from "@/data/freshaWebhookStore";
-import type { AppointmentSnapshot, ParsedFreshaEvent } from "@/data/freshaEmailParser";
+import type { AppointmentSnapshot } from "@/data/freshaEmailParser";
 
 const MAX_BODY_BYTES = 1_000_000;
 
@@ -132,23 +132,6 @@ function usable(snapshot: AppointmentSnapshot): snapshot is AppointmentSnapshot 
   return Boolean(snapshot.technician && snapshot.startAt && Number.isInteger(snapshot.durationMinutes) && snapshot.durationMinutes! > 0);
 }
 
-function debugEnabled(request: Request) {
-  return process.env.FRESHA_WEBHOOK_DEBUG?.trim() === "1" || request.headers.get("x-webhook-debug")?.trim() === "1";
-}
-
-function targetMissingFields(target: AppointmentSnapshot, parsed: ParsedFreshaEvent) {
-  const missing: string[] = [];
-  if (!target.technician) missing.push("technician");
-  if (!target.startAt) {
-    const found = parsed.diagnostics.foundFields;
-    if (!found.includes("date")) missing.push("date");
-    if (!found.includes("startTime")) missing.push("startTime");
-    if (found.includes("date") && found.includes("startTime")) missing.push("startAt");
-  }
-  if (!Number.isInteger(target.durationMinutes) || target.durationMinutes! <= 0) missing.push("duration");
-  return missing;
-}
-
 function iso(value: string | Date | null | undefined) {
   if (!value) return null;
   const parsed = value instanceof Date ? value : new Date(value);
@@ -202,10 +185,6 @@ export async function POST(request: Request) {
     if (zone.rejected.length) logEvent("time_zone_invalid", { rejected: zone.rejected, using: zone.timeZone });
     const timeZone = zone.timeZone;
     const parsed = parseFreshaEmail(email, timeZone);
-    if (containsFreshaSyncMarker(parsed.decodedText)) {
-      logEvent("loop_guard_ignored", { source: "square_sync_marker_decoded" });
-      return Response.json({ ok: true, processed: false, reason: "fresha_sync_loop_guard" });
-    }
     const normalizedEmail = `${email.subject}\n${email.text || email.html || email.raw}`.replace(/\s+/g, " ").trim().toLowerCase();
     const contentHash = createHash("sha256").update(normalizedEmail).digest("hex");
     // "v2" lets emails that the previous parser silently skipped (and marked processed) be resent; Square-side checks prevent duplicate blocks.
@@ -214,17 +193,9 @@ export async function POST(request: Request) {
     logEvent("email_parsed", {
       eventKey,
       eventType: parsed.eventType,
-      event: parsed.diagnostics.event,
       bookingReference: parsed.bookingReference,
       appointment: parsed.appointment,
       oldAppointment: parsed.oldAppointment,
-      source: parsed.diagnostics.source,
-      candidatesTried: parsed.diagnostics.candidatesTried,
-      foundFields: parsed.diagnostics.foundFields,
-      missingFields: parsed.diagnostics.missingFields,
-      technicianSource: parsed.diagnostics.technicianSource,
-      durationSource: parsed.diagnostics.durationSource,
-      eventTypeSource: parsed.diagnostics.eventTypeSource,
       timeZone,
       diagnostics: parsed.diagnostics,
     });
@@ -287,11 +258,10 @@ export async function POST(request: Request) {
           { status: 422 },
         );
       }
-      if (durationDefaulted) logEvent("duration_defaulted", { eventKey, durationMinutes: DEFAULT_DURATION_MINUTES });
       const previousSnapshot: AppointmentSnapshot = {
         technician: previousFromEmail.technician ?? latestSnapshot.technician,
         startAt: previousFromEmail.startAt ?? latestSnapshot.startAt,
-        durationMinutes: previousFromEmail.durationMinutes ?? latestSnapshot.durationMinutes ?? (previousFromEmail.startAt ? DEFAULT_DURATION_MINUTES : null),
+        durationMinutes: previousFromEmail.durationMinutes ?? latestSnapshot.durationMinutes,
       };
       const trackedSquareId = latest?.event_type === "BOOKING_CANCELLED" ? null : latest?.square_booking_id ?? null;
 
