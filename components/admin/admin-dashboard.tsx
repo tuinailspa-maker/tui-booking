@@ -20,6 +20,7 @@ import { SquareCatalogSync } from "./square-catalog-sync";
 import { ScheduleHeader } from "./schedule-header";
 import { MyDailyReport } from "./my-daily-report";
 import { FreshaBookingsPanel } from "./fresha-bookings-panel";
+import { FreshaRevenuePanel } from "./fresha-revenue-panel";
 import type { SquarePaymentSummary } from "@/data/squarePayment";
 
 type AdminBooking = {
@@ -631,6 +632,7 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
             />
           )}
           {activeTab === "schedule" && <FreshaBookingsPanel date={date} />}
+          {activeTab === "schedule" && <FreshaRevenuePanel date={date} dateLabel={dateLabel} />}
           {activeTab === "schedule" && !isOwner && viewerName && <MyDailyReport key={viewerName} date={date} viewerName={viewerName} bookingDurations={bookingDurations} />}
           <footer className="admin-footer"><span>Live data from Square Appointments · refreshes every minute</span><span>Location R73A64VPAR34X</span></footer>
         </>}

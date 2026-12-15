@@ -1,6 +1,16 @@
 import type { FreshaEventType } from "@/data/freshaEmailParser";
 
 export const FRESHA_SYNC_MARKER = "[Fresha Sync]";
+export const FRESHA_BLOCKED_LABEL = "Fresha Blocked";
+
+const TORONTO_TIME = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto", hour: "2-digit", minute: "2-digit", hour12: false });
+
+function formatFreshaWindow(startAt?: string | null, durationMinutes?: number | null) {
+  const startMs = startAt ? Date.parse(startAt) : NaN;
+  if (!Number.isFinite(startMs) || !durationMinutes || durationMinutes <= 0) return "";
+  const end = new Date(startMs + durationMinutes * 60_000);
+  return `${TORONTO_TIME.format(new Date(startMs))}–${TORONTO_TIME.format(end)} (${durationMinutes} phút)`;
+}
 
 export function buildFreshaSyncMarker(input: {
   eventType: FreshaEventType;
@@ -22,10 +32,15 @@ export function buildFreshaSellerNote(input: {
   eventKey: string;
   serviceNames: string[];
   fallbackCustomerName?: string | null;
+  technician?: string | null;
+  startAt?: string | null;
+  durationMinutes?: number | null;
 }) {
   const reference = input.bookingReference?.replace(/[^A-Z0-9_-]/gi, "").slice(0, 40) || "N/A";
-  const services = input.serviceNames.map((name) => name.replace(/[\r\n|]+/g, " ").trim()).filter(Boolean).join(", ").slice(0, 220) || "Không rõ";
-  const summary = `${FRESHA_SYNC_MARKER} Ref: ${reference} | Dịch vụ: ${services} | Nguồn: Fresha (Thanh toán tại quầy)`;
+  const services = input.serviceNames.map((name) => name.replace(/[\r\n|]+/g, " ").trim()).filter(Boolean).join(", ").slice(0, 200) || "Không rõ";
+  const technician = input.technician ? ` | Thợ: ${input.technician.replace(/[\r\n|]+/g, " ").slice(0, 30)}` : "";
+  const window = formatFreshaWindow(input.startAt, input.durationMinutes);
+  const summary = `${FRESHA_BLOCKED_LABEL} ${FRESHA_SYNC_MARKER} Ref: ${reference}${technician}${window ? ` | ${window}` : ""} | Dịch vụ: ${services} | Nguồn: Fresha (Thanh toán tại quầy)`;
   const guest = input.fallbackCustomerName ? ` | Khách: ${input.fallbackCustomerName.replace(/[\r\n|]+/g, " ").slice(0, 60)}` : "";
   const marker = buildFreshaSyncMarker(input).slice(FRESHA_SYNC_MARKER.length + 1);
   return `${summary.slice(0, 380)}${guest}\n${marker}`.slice(0, 500);

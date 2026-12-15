@@ -554,6 +554,9 @@ export async function createFreshaSquareBooking(input: {
     eventKey: input.eventKey,
     serviceNames: services.map((service) => service.name),
     fallbackCustomerName: usesFallbackCustomer ? customer.name : null,
+    technician: input.technician,
+    startAt: new Date(startMs).toISOString(),
+    durationMinutes: Math.round((endMs - startMs) / 60_000),
   });
 
   const startAtUtc = new Date(startMs).toISOString();

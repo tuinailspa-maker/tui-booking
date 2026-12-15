@@ -84,8 +84,18 @@ export function FreshaBookingsPanel({ date }: { date: string }) {
                 <div className={styles.body}>
                   <div className={styles.row}>
                     <span className={styles.customer}>{event.customerName ?? "Client hidden by Fresha"}</span>
-                    <span className={`${styles.badge} ${status.tone}`}>{status.text}</span>
+                    <span className={styles.badges}>
+                      {event.squareBookingId && event.eventType !== "BOOKING_CANCELLED" && !event.cancelledOnFresha && !event.rescheduledOnFresha && (
+                        <span className={`${styles.badge} ${styles.blocked}`}>Fresha Blocked</span>
+                      )}
+                      <span className={`${styles.badge} ${status.tone}`}>{status.text}</span>
+                    </span>
                   </div>
+                  {event.startAt && event.durationMinutes ? (
+                    <p className={styles.meta}>
+                      {TIME.format(new Date(event.startAt))}–{TIME.format(new Date(Date.parse(event.startAt) + event.durationMinutes * 60_000))} · {event.durationMinutes} min
+                    </p>
+                  ) : null}
                   <p className={styles.meta}>
                     {EVENT_LABEL[event.eventType]} · {event.technician ?? "Unassigned"}
                     {event.bookingReference && <> · Ref <span className={styles.mono}>{event.bookingReference}</span></>}

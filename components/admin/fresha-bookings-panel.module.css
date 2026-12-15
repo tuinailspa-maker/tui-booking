@@ -16,6 +16,8 @@
 .meta { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .mono { font-variant-numeric: tabular-nums; letter-spacing: .02em; }
 .badge { padding: 3px 8px; border: 1px solid currentColor; font-size: 10px; letter-spacing: .04em; white-space: nowrap; }
+.badges { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.blocked { border-color: #6b4a2f; background: #6b4a2f; color: var(--paper); font-weight: 600; }
 .ok { color: #4d6b4f; }
 .pending { color: #9a7432; }
 .failed { color: #9b3d32; }
