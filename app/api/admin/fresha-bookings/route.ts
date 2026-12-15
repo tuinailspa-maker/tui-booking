@@ -33,6 +33,7 @@ export async function GET(request: Request) {
         errorMessage: isOwner ? row.error_message : null,
         receivedAt: new Date(row.received_at).toISOString(),
         cancelledOnFresha: Boolean(row.cancelled_later),
+        rescheduledOnFresha: Boolean(row.rescheduled_later) && !row.cancelled_later,
       }));
     return NextResponse.json({ events, role: session.role }, { headers: NO_STORE });
   } catch (error) {

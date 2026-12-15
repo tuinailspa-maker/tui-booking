@@ -20,7 +20,8 @@ type FreshaEvent = {
   errorMessage: string | null;
   receivedAt: string;
   cancelledOnFresha: boolean;
-};
+  rescheduledOnFresha: boolean;
+  };
 type Payload = { events: FreshaEvent[]; role: "owner" | "staff" };
 
 const TIME = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto", hour: "2-digit", minute: "2-digit", hour12: false });
@@ -39,6 +40,7 @@ function money(cents: number | null, currency: string | null) {
 
 function statusLabel(event: FreshaEvent) {
   if (event.cancelledOnFresha) return { text: "Cancelled on Fresha", tone: styles.muted };
+  if (event.rescheduledOnFresha) return { text: "Moved to a new time", tone: styles.muted };
   if (event.status === "failed") return { text: "Sync failed", tone: styles.failed };
   if (event.status === "processing") return { text: "Syncing", tone: styles.pending };
   if (event.eventType === "BOOKING_CANCELLED") return { text: "Removed from Square", tone: styles.muted };
@@ -48,7 +50,7 @@ function statusLabel(event: FreshaEvent) {
 export function FreshaBookingsPanel({ date }: { date: string }) {
   const { data, error, isLoading } = useSWR(`/api/admin/fresha-bookings?date=${date}`, fetcher, { refreshInterval: 60_000 });
   const events = data?.events ?? [];
-  const activeCount = events.filter((event) => event.eventType !== "BOOKING_CANCELLED" && !event.cancelledOnFresha && event.status !== "failed").length;
+  const activeCount = events.filter((event) => event.eventType !== "BOOKING_CANCELLED" && !event.cancelledOnFresha && !event.rescheduledOnFresha && event.status !== "failed").length;
 
   return (
     <section className={styles.panel} aria-labelledby="fresha-bookings-title">
@@ -73,7 +75,7 @@ export function FreshaBookingsPanel({ date }: { date: string }) {
             return (
               <li
                 key={`${event.bookingReference ?? "email"}-${event.receivedAt}-${event.eventType}`}
-                className={event.cancelledOnFresha || event.eventType === "BOOKING_CANCELLED" ? `${styles.item} ${styles.cancelled}` : styles.item}
+                className={event.cancelledOnFresha || event.rescheduledOnFresha || event.eventType === "BOOKING_CANCELLED" ? `${styles.item} ${styles.cancelled}` : styles.item}
               >
                 <div className={styles.when}>
                   <strong>{event.startAt ? TIME.format(new Date(event.startAt)) : "--:--"}</strong>

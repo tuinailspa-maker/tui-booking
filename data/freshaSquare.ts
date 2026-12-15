@@ -400,17 +400,26 @@ async function resolveBlockServiceVariation(configuredId: string, teamMemberId: 
   }
 
   const usable = (variations ?? []).filter((variation) => variation.version && (!variation.teamMemberIds?.length || variation.teamMemberIds.includes(teamMemberId)));
-  const preferredName = process.env.SQUARE_FRESHA_BLOCK_SERVICE_NAME?.trim();
+  const preferredName = process.env.SQUARE_FRESHA_BLOCK_SERVICE_NAME?.trim() || "Fresha Hold / Blocked";
   const label = (variation: CatalogVariation) => `${variation.itemName} ${variation.variationName}`;
-  const byConfiguredName = preferredName ? usable.find((variation) => normalizeTechnicianName(label(variation)).includes(normalizeTechnicianName(preferredName))) : undefined;
-  // "Fresha Hold / Blocked" ($0 CAD) is the dedicated block service; it wins over other keyword matches.
-  const isFree = (variation: CatalogVariation) => !variation.priceCents;
+  const normalizedLabel = (variation: CatalogVariation) => normalizeTechnicianName(label(variation));
+  const byConfiguredName = usable.find((variation) => normalizedLabel(variation).includes(normalizeTechnicianName(preferredName)));
+  // Only an explicit $0 price counts as free; variable-price services (e.g. Body Waxing) report no price_money.
+  const isFree = (variation: CatalogVariation) => variation.priceCents === 0 || /\bfree\b/i.test(label(variation));
   const isFreshaHold = (variation: CatalogVariation) => /\bfresha\b/i.test(label(variation)) && /\b(hold|block(ed)?)\b/i.test(label(variation));
   const byFreshaHold = usable.find((variation) => isFreshaHold(variation) && isFree(variation)) ?? usable.find(isFreshaHold);
   const keywordMatches = usable.filter((variation) => BLOCK_NAME_PATTERN.test(label(variation)));
   const byKeyword = keywordMatches.find(isFree) ?? keywordMatches[0];
-  const replacement = byConfiguredName ?? byFreshaHold ?? byKeyword ?? usable.find(isFree) ?? usable[0];
-  const source: BlockVariationSource = byConfiguredName || byFreshaHold || byKeyword ? "catalog_name_match" : replacement ? "catalog_any_bookable" : "unresolved";
+  const byFree = usable.find(isFree);
+  const replacement = byConfiguredName ?? byFreshaHold ?? byKeyword ?? byFree ?? usable[0];
+  const source: BlockVariationSource = byConfiguredName || byFreshaHold || byKeyword || byFree ? "catalog_name_match" : replacement ? "catalog_any_bookable" : "unresolved";
+  const holdNotAssigned = !byConfiguredName && !byFreshaHold && (variations ?? []).some((variation) => isFreshaHold(variation) || normalizedLabel(variation).includes(normalizeTechnicianName(preferredName)));
+  if (holdNotAssigned) {
+    logSquare("block_service_hold_not_assigned_to_team_member", {
+      teamMemberId: maskId(teamMemberId),
+      hint: "Assign this technician to the 'Fresha Hold / Blocked' service in Square so it is used instead of a regular service.",
+    });
+  }
 
   logSquare("block_service_variation_not_found", {
     configuredId: maskId(configuredId),
