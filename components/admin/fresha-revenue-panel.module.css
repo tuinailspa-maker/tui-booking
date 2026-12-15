@@ -1,0 +1,50 @@
+.panel { display: flex; flex-direction: column; gap: 14px; margin-top: 18px; padding: 20px 22px; border: 1px solid var(--line); background: var(--paper); }
+.header { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; }
+.eyebrow { margin: 0 0 4px; color: var(--gold); font-size: 9px; letter-spacing: .14em; text-transform: uppercase; }
+.title { margin: 0; color: var(--ink); font: 20px Georgia, serif; }
+.note { margin: 2px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.error { margin: 0; color: #9b3d32; font-size: 12px; line-height: 1.5; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+
+.panel button { min-height: 34px; padding: 0 14px; border: 1px solid var(--ink); background: var(--ink); color: var(--paper); cursor: pointer; font-size: 12px; font-weight: 600; }
+.panel button:disabled { opacity: .45; cursor: not-allowed; }
+.panel button:focus-visible, .panel input:focus-visible, .panel select:focus-visible, .panel textarea:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.print { white-space: nowrap; }
+.panel .danger { border-color: #9b3d32; background: transparent; color: #9b3d32; }
+
+.form { display: flex; flex-direction: column; gap: 10px; padding: 12px; background: rgba(0, 0, 0, .025); }
+.paste, .fields label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 11px; }
+.paste textarea, .fields input, .fields select, .table input, .table select { min-height: 34px; padding: 6px 8px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); font: inherit; font-size: 13px; }
+.paste textarea { resize: vertical; }
+.fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.fields label { flex: 1 1 120px; }
+
+.tableWrap { overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.table th, .table td { padding: 8px 10px; border-bottom: 1px solid var(--line); color: var(--ink); text-align: left; }
+.table thead th { color: var(--muted); font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.table th.num, .table td.num { text-align: right; }
+.table tfoot th, .table tfoot td { border-top: 2px solid var(--ink); border-bottom: 0; font-weight: 700; }
+.table input { width: 100%; min-width: 80px; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.details summary { cursor: pointer; color: var(--ink); font-size: 12px; font-weight: 600; }
+.details[open] summary { margin-bottom: 8px; }
+
+.receipt { display: none; }
+
+@media (max-width: 640px) {
+  .panel { padding: 16px; }
+  .header { align-items: flex-start; flex-direction: column; }
+}
+
+@media print {
+  :global(html.fresha-print-58) :global(body *) { visibility: hidden !important; }
+  :global(html.fresha-print-58) .receipt, :global(html.fresha-print-58) .receipt * { visibility: visible !important; }
+  :global(html.fresha-print-58) .panel { margin: 0; padding: 0; border: 0; }
+  .receipt { position: absolute; top: 0; left: 0; display: flex; flex-direction: column; gap: 3px; width: 58mm; max-width: 58mm; padding: 2mm 3mm; box-sizing: border-box; background: #fff; color: #000; font: 700 12px/1.35 Arial, sans-serif; }
+  .receipt p { margin: 0; }
+  .receipt hr { width: 100%; margin: 3px 0; border: 0; border-top: 1px dashed #000; }
+  .receiptTitle { font-size: 15px; text-align: center; }
+  .receiptRow { display: flex; flex-direction: column; padding: 2px 0; }
+  .receiptRow strong { font-size: 13px; }
+}

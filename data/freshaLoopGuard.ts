@@ -1,6 +1,7 @@
 import type { FreshaEventType } from "@/data/freshaEmailParser";
 
 export const FRESHA_SYNC_MARKER = "[Fresha Sync]";
+export const FRESHA_BLOCKED_LABEL = "Fresha Blocked";
 
 export function buildFreshaSyncMarker(input: {
   eventType: FreshaEventType;
@@ -12,23 +13,34 @@ export function buildFreshaSyncMarker(input: {
   return `${FRESHA_SYNC_MARKER} source=email event=${input.eventType}${reference} event_id=${id}`;
 }
 
+const cleanNotePart = (value: string | null | undefined, max: number) => value?.replace(/[\r\n|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max) || "";
+
+/** Reads the client note back out of a line-1 "[FRESHA] … | Note: …" seller note. */
+export function freshaNoteFromSellerNote(value: string | null | undefined) {
+  const note = value?.split("\n")[0].match(/^\[FRESHA\].*\|\s*Note:\s*(.*)$/)?.[1]?.trim();
+  return note && note !== "None" ? note : null;
+}
+
 /**
- * Human-readable note for the counter on line 1, machine marker (ref=/event_id=) on line 2
- * so isFreshaSyncMarker keeps recognising the block for dedupe, cancellation and loop guards.
+ * Line 1 is what staff read on the Square Blocked Time:
+ *   [FRESHA] {clientName} | Tel: {clientPhone} | Services: {freshaServices} | Note: {bookingNotes || "None"}
+ * Line 2 is the machine marker (ref=/event_id=) that dedupe, cancellation and the loop guards match on.
  */
 export function buildFreshaSellerNote(input: {
   eventType: FreshaEventType;
   bookingReference: string | null;
   eventKey: string;
   serviceNames: string[];
-  fallbackCustomerName?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  notes?: string | null;
 }) {
-  const reference = input.bookingReference?.replace(/[^A-Z0-9_-]/gi, "").slice(0, 40) || "N/A";
-  const services = input.serviceNames.map((name) => name.replace(/[\r\n|]+/g, " ").trim()).filter(Boolean).join(", ").slice(0, 220) || "Không rõ";
-  const summary = `${FRESHA_SYNC_MARKER} Ref: ${reference} | Dịch vụ: ${services} | Nguồn: Fresha (Thanh toán tại quầy)`;
-  const guest = input.fallbackCustomerName ? ` | Khách: ${input.fallbackCustomerName.replace(/[\r\n|]+/g, " ").slice(0, 60)}` : "";
-  const marker = buildFreshaSyncMarker(input).slice(FRESHA_SYNC_MARKER.length + 1);
-  return `${summary.slice(0, 380)}${guest}\n${marker}`.slice(0, 500);
+  const name = cleanNotePart(input.customerName, 60) || "Unknown client";
+  const phone = cleanNotePart(input.customerPhone, 25) || "No phone";
+  const services = input.serviceNames.map((service) => cleanNotePart(service, 80)).filter(Boolean).join(", ").slice(0, 200) || "Unknown";
+  const notes = cleanNotePart(input.notes, 200) || "None";
+  const summary = `[FRESHA] ${name} | Tel: ${phone} | Services: ${services} | Note: ${notes}`;
+  return `${summary}\n${buildFreshaSyncMarker(input)}`.slice(0, 1000);
 }
 
 export function isFreshaSyncMarker(value: unknown, bookingReference?: string | null, eventKey?: string) {

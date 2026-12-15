@@ -35,6 +35,7 @@ export type ParsedFreshaEvent = {
   oldAppointment: AppointmentSnapshot;
   customer: FreshaCustomer;
   services: FreshaService[];
+  notes: string | null;
   diagnostics: FreshaParseDiagnostics;
   detailsDiagnostics: FreshaDetailsDiagnostics;
 };
@@ -783,6 +784,7 @@ export function parseFreshaEmail(
       oldAppointment,
       customer: details.customer,
       services: details.services,
+      notes: details.notes,
       diagnostics,
       detailsDiagnostics: details.diagnostics,
     };
