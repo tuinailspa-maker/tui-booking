@@ -48,7 +48,8 @@ export type FreshaEventRow = {
   error_message: string | null;
   received_at: string;
   cancelled_later: boolean;
-};
+  rescheduled_later: boolean;
+  };
 
 export async function claimFreshaEvent(details: FreshaEventDetails): Promise<"claimed" | "duplicate"> {
   const services = JSON.stringify(details.services);
@@ -145,8 +146,14 @@ export async function listFreshaEventsForDate(date: string): Promise<FreshaEvent
                AND c.event_key <> e.event_key AND c.received_at >= e.received_at
                AND ((e.booking_reference IS NOT NULL AND c.booking_reference = e.booking_reference)
                  OR (e.square_booking_id IS NOT NULL AND c.square_booking_id = e.square_booking_id))
-           )) AS cancelled_later
-    FROM fresha_email_webhook_events e
+  )) AS cancelled_later,
+  (e.event_type <> 'BOOKING_CANCELLED' AND e.booking_reference IS NOT NULL AND EXISTS (
+  SELECT 1 FROM fresha_email_webhook_events r
+  WHERE r.event_type = 'BOOKING_RESCHEDULED' AND r.status = 'processed'
+  AND r.event_key <> e.event_key AND r.received_at > e.received_at
+  AND r.booking_reference = e.booking_reference
+  )) AS rescheduled_later
+  FROM fresha_email_webhook_events e
     WHERE (e.start_at AT TIME ZONE 'America/Toronto')::date = ${date}::date
        OR (e.start_at IS NULL AND (e.received_at AT TIME ZONE 'America/Toronto')::date = ${date}::date)
     ORDER BY e.start_at ASC NULLS LAST, e.received_at ASC
