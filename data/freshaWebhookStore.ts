@@ -47,6 +47,7 @@ export type FreshaEventRow = {
   square_customer_source: string | null;
   error_message: string | null;
   received_at: string;
+  cancelled_later: boolean;
 };
 
 export async function claimFreshaEvent(details: FreshaEventDetails): Promise<"claimed" | "duplicate"> {
@@ -135,16 +136,41 @@ export async function updateFreshaEventCustomer(
 /** Events whose appointment (or, when unparsed, receipt) falls on the given Toronto calendar day. */
 export async function listFreshaEventsForDate(date: string): Promise<FreshaEventRow[]> {
   const result = await reportsDb.execute(sql`
-    SELECT event_key, event_type, status, booking_reference, technician, start_at, duration_minutes,
-           customer_name, customer_phone, customer_email, services, square_booking_id, square_customer_source,
-           error_message, received_at
-    FROM fresha_email_webhook_events
-    WHERE (start_at AT TIME ZONE 'America/Toronto')::date = ${date}::date
-       OR (start_at IS NULL AND (received_at AT TIME ZONE 'America/Toronto')::date = ${date}::date)
-    ORDER BY start_at ASC NULLS LAST, received_at ASC
+    SELECT e.event_key, e.event_type, e.status, e.booking_reference, e.technician, e.start_at, e.duration_minutes,
+           e.customer_name, e.customer_phone, e.customer_email, e.services, e.square_booking_id, e.square_customer_source,
+           e.error_message, e.received_at,
+           (e.event_type <> 'BOOKING_CANCELLED' AND EXISTS (
+             SELECT 1 FROM fresha_email_webhook_events c
+             WHERE c.event_type = 'BOOKING_CANCELLED' AND c.status = 'processed'
+               AND c.event_key <> e.event_key AND c.received_at >= e.received_at
+               AND ((e.booking_reference IS NOT NULL AND c.booking_reference = e.booking_reference)
+                 OR (e.square_booking_id IS NOT NULL AND c.square_booking_id = e.square_booking_id))
+           )) AS cancelled_later
+    FROM fresha_email_webhook_events e
+    WHERE (e.start_at AT TIME ZONE 'America/Toronto')::date = ${date}::date
+       OR (e.start_at IS NULL AND (e.received_at AT TIME ZONE 'America/Toronto')::date = ${date}::date)
+    ORDER BY e.start_at ASC NULLS LAST, e.received_at ASC
     LIMIT 200
   `);
   return result.rows as FreshaEventRow[];
+}
+
+/** Cancellation emails often omit the slot; record the slot that was actually released so /admin shows it on the right day. */
+export async function fillFreshaCancelledSlot(
+  eventKey: string,
+  slot: { technician: string | null; startAt: string | null; durationMinutes: number | null },
+) {
+  await reportsDb.execute(sql`
+    UPDATE fresha_email_webhook_events
+    SET technician = COALESCE(technician, ${slot.technician}),
+        start_at = COALESCE(start_at, ${slot.startAt}),
+        duration_minutes = COALESCE(duration_minutes, ${slot.durationMinutes}),
+        old_technician = COALESCE(old_technician, ${slot.technician}),
+        old_start_at = COALESCE(old_start_at, ${slot.startAt}),
+        old_duration_minutes = COALESCE(old_duration_minutes, ${slot.durationMinutes}),
+        updated_at = now()
+    WHERE event_key = ${eventKey}
+  `);
 }
 
 export async function markFreshaEventFailed(eventKey: string, message: string) {

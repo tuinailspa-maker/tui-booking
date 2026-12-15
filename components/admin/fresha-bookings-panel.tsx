@@ -19,6 +19,7 @@ type FreshaEvent = {
   squareCustomerSource: string | null;
   errorMessage: string | null;
   receivedAt: string;
+  cancelledOnFresha: boolean;
 };
 type Payload = { events: FreshaEvent[]; role: "owner" | "staff" };
 
@@ -37,6 +38,7 @@ function money(cents: number | null, currency: string | null) {
 }
 
 function statusLabel(event: FreshaEvent) {
+  if (event.cancelledOnFresha) return { text: "Cancelled on Fresha", tone: styles.muted };
   if (event.status === "failed") return { text: "Sync failed", tone: styles.failed };
   if (event.status === "processing") return { text: "Syncing", tone: styles.pending };
   if (event.eventType === "BOOKING_CANCELLED") return { text: "Removed from Square", tone: styles.muted };
@@ -46,6 +48,7 @@ function statusLabel(event: FreshaEvent) {
 export function FreshaBookingsPanel({ date }: { date: string }) {
   const { data, error, isLoading } = useSWR(`/api/admin/fresha-bookings?date=${date}`, fetcher, { refreshInterval: 60_000 });
   const events = data?.events ?? [];
+  const activeCount = events.filter((event) => event.eventType !== "BOOKING_CANCELLED" && !event.cancelledOnFresha && event.status !== "failed").length;
 
   return (
     <section className={styles.panel} aria-labelledby="fresha-bookings-title">
@@ -54,7 +57,7 @@ export function FreshaBookingsPanel({ date }: { date: string }) {
           <p className={styles.eyebrow}>Fresha · pay at front desk</p>
           <h3 id="fresha-bookings-title" className={styles.title}>Fresha bookings</h3>
         </div>
-        <span className={styles.count}>{events.length} {events.length === 1 ? "booking" : "bookings"}</span>
+        <span className={styles.count}>{activeCount} active · {events.length} {events.length === 1 ? "event" : "events"}</span>
       </header>
 
       {isLoading && <p className={styles.note} role="status">Loading Fresha bookings…</p>}
@@ -68,7 +71,10 @@ export function FreshaBookingsPanel({ date }: { date: string }) {
             const total = event.services.reduce((sum, service) => sum + (service.priceCents ?? 0), 0);
             const hasPrices = event.services.some((service) => service.priceCents !== null);
             return (
-              <li key={`${event.bookingReference ?? "email"}-${event.receivedAt}-${event.eventType}`} className={styles.item}>
+              <li
+                key={`${event.bookingReference ?? "email"}-${event.receivedAt}-${event.eventType}`}
+                className={event.cancelledOnFresha || event.eventType === "BOOKING_CANCELLED" ? `${styles.item} ${styles.cancelled}` : styles.item}
+              >
                 <div className={styles.when}>
                   <strong>{event.startAt ? TIME.format(new Date(event.startAt)) : "--:--"}</strong>
                   <span>{event.durationMinutes ? `${event.durationMinutes} min` : "—"}</span>
