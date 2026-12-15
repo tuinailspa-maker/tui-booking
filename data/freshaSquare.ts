@@ -184,7 +184,7 @@ type SquareBooking = {
   status?: string;
   start_at?: string;
   seller_note?: string;
-  appointment_segments?: Array<{ duration_minutes?: number; team_member_id?: string }>;
+  appointment_segments?: Array<{ duration_minutes?: number; team_member_id?: string; service_variation_id?: string }>;
 };
 
 async function getSquareBooking(bookingId: string) {
@@ -676,6 +676,46 @@ export async function createFreshaSquareBooking(input: {
   };
 }
 
+type CancelMatchReason = "tracked_square_booking" | "booking_reference" | "old_time_window";
+
+function markedReference(note: string | undefined) {
+  if (!note) return null;
+  return note.match(/\bref=([A-Z0-9_-]{1,40})\b/i)?.[1] ?? note.match(/\[Fresha Sync\][^\n]{0,100}Ref:\s*([A-Z0-9-]{5,40})\b/i)?.[1] ?? null;
+}
+
+async function cancelSquareBlock(eventKey: string, booking: SquareBooking, bookingReference: string | null) {
+  const cancel = (version: number) => squareRequest<{ booking?: SquareBooking }>(`/bookings/${encodeURIComponent(booking.id)}/cancel`, {
+    method: "POST",
+    body: JSON.stringify({ idempotency_key: idempotencyKey(eventKey, booking.id, String(version)), booking_version: version }),
+  });
+  if (!Number.isInteger(booking.version) || booking.version! < 1) {
+    throw new FreshaSquareError("Square did not return a valid booking version for cancellation.");
+  }
+  try {
+    await cancel(booking.version!);
+    return "cancelled" as const;
+  } catch (error) {
+    if (!(error instanceof FreshaSquareError)) throw error;
+    if (error.status === 404) return "missing" as const;
+    if (error.status !== 409 && error.code !== "VERSION_MISMATCH") throw error;
+    const latest = await getSquareBooking(booking.id);
+    if (!latest) return "missing" as const;
+    if (!isFreshaSyncMarker(latest.seller_note, bookingReference)) return "not_owned" as const;
+    if (latest.status && INACTIVE.has(latest.status)) return "missing" as const;
+    if (!Number.isInteger(latest.version) || latest.version! < 1) {
+      throw new FreshaSquareError("Square did not return a valid booking version after refresh.");
+    }
+    await cancel(latest.version!);
+    return "cancelled" as const;
+  }
+}
+
+/**
+ * Releases every Fresha-managed Square block for a cancelled/rescheduled Fresha appointment.
+ * A block matches by the tracked Square ID, by its Fresha reference, or by overlapping the old
+ * time window for the same technician. Blocks marked with a different Fresha reference, and
+ * bookings that are neither [Fresha Sync] nor the Fresha Hold service, are never touched.
+ */
 export async function cancelFreshaSquareBooking(input: {
   eventKey: string;
   bookingReference: string | null;
@@ -684,75 +724,96 @@ export async function cancelFreshaSquareBooking(input: {
   startAt: string | null;
   durationMinutes: number | null;
 }) {
-  let booking: SquareBooking | null = null;
+  const reference = input.bookingReference?.trim().toLowerCase() || null;
+  const holdVariationId = process.env.SQUARE_FRESHA_BLOCK_SERVICE_VARIATION_ID?.trim() || null;
+  const candidates = new Map<string, { booking: SquareBooking; reasons: Set<CancelMatchReason> }>();
+  const add = (booking: SquareBooking, reason: CancelMatchReason) => {
+    const entry = candidates.get(booking.id) ?? { booking, reasons: new Set<CancelMatchReason>() };
+    entry.reasons.add(reason);
+    candidates.set(booking.id, entry);
+  };
+  let trackedNotOwned: string | null = null;
+
   if (input.squareBookingId) {
+    let tracked: SquareBooking | null = null;
     try {
-      booking = await getSquareBooking(input.squareBookingId);
+      tracked = await getSquareBooking(input.squareBookingId);
     } catch (error) {
       if (!(error instanceof FreshaSquareError) || error.status !== 404) throw error;
     }
-    if (!booking) return { cancelled: false as const, alreadyMissing: true as const, bookingId: input.squareBookingId };
-    if (!isFreshaSyncMarker(booking.seller_note, input.bookingReference)) {
-      return { cancelled: false as const, alreadyMissing: false as const, notOwned: true as const, bookingId: booking.id };
+    if (tracked?.id) {
+      if (isFreshaSyncMarker(tracked.seller_note, input.bookingReference)) add(tracked, "tracked_square_booking");
+      else trackedNotOwned = tracked.id;
     }
-  } else if (input.technician && input.startAt) {
+  }
+
+  if (input.technician && input.startAt) {
     const teamMemberId = await squareTeamMemberId(input.technician);
-    const { bookings, startMs } = await findBookings({
-      teamMemberId,
-      startAt: input.startAt,
-      durationMinutes: input.durationMinutes ?? 15,
-    });
-    const matching = bookings.filter((candidate) => {
-      if (!candidate.id || (candidate.status && INACTIVE.has(candidate.status))) return false;
-      if (!isFreshaSyncMarker(candidate.seller_note, input.bookingReference)) return false;
-      let segmentStart = candidate.start_at ? Date.parse(candidate.start_at) : Number.NaN;
-      for (const segment of candidate.appointment_segments ?? []) {
-        if (segment.team_member_id === teamMemberId && Math.abs(segmentStart - startMs) <= 60_000) return true;
-        segmentStart += (segment.duration_minutes ?? 0) * 60_000;
+    const durationMinutes = input.durationMinutes && input.durationMinutes > 0 ? input.durationMinutes : 15;
+    const { bookings, startMs, endMs } = await findBookings({ teamMemberId, startAt: input.startAt, durationMinutes });
+    for (const candidate of bookings) {
+      if (!candidate.id || (candidate.status && INACTIVE.has(candidate.status))) continue;
+      const segments = candidate.appointment_segments ?? [];
+      const ownSegments = segments.filter((segment) => segment.team_member_id === teamMemberId);
+      if (!ownSegments.length) continue;
+      const hasMarker = isFreshaSyncMarker(candidate.seller_note);
+      const isHoldService = Boolean(holdVariationId) && ownSegments.some((segment) => segment.service_variation_id === holdVariationId);
+      if (!hasMarker && !isHoldService) continue;
+      const marked = markedReference(candidate.seller_note)?.toLowerCase() ?? null;
+      if (reference && marked === reference) {
+        add(candidate, "booking_reference");
+        continue;
       }
-      return false;
+      // A block tagged for another Fresha appointment must stay, even when it overlaps.
+      if (reference && marked && marked !== reference) continue;
+      let segmentStart = candidate.start_at ? Date.parse(candidate.start_at) : Number.NaN;
+      for (const segment of segments) {
+        const segmentEnd = segmentStart + (segment.duration_minutes ?? 0) * 60_000;
+        const overlaps = segmentStart < endMs - 60_000 && segmentEnd > startMs + 60_000;
+        const sameStart = Math.abs(segmentStart - startMs) <= 60_000;
+        if (segment.team_member_id === teamMemberId && (sameStart || overlaps)) {
+          add(candidate, "old_time_window");
+          break;
+        }
+        segmentStart = segmentEnd;
+      }
+    }
+  }
+
+  const cancelledIds: string[] = [];
+  const missingIds: string[] = [];
+  const notOwnedIds: string[] = trackedNotOwned ? [trackedNotOwned] : [];
+  for (const { booking, reasons } of candidates.values()) {
+    const outcome = booking.status && INACTIVE.has(booking.status) ? "missing" : await cancelSquareBlock(input.eventKey, booking, input.bookingReference);
+    if (outcome === "cancelled") cancelledIds.push(booking.id);
+    else if (outcome === "missing") missingIds.push(booking.id);
+    else notOwnedIds.push(booking.id);
+    logSquare("fresha_cancel_block_result", {
+      eventKey: input.eventKey.slice(0, 48),
+      squareBookingId: booking.id,
+      matchedBy: [...reasons],
+      outcome,
     });
-    if (matching.length > 1) return { cancelled: false as const, alreadyMissing: false as const, ambiguous: true as const, bookingId: null };
-    booking = matching[0] ?? null;
-    if (!booking) return { cancelled: false as const, alreadyMissing: true as const, bookingId: null };
-  } else {
-    return { cancelled: false as const, alreadyMissing: true as const, bookingId: null };
   }
 
-  if (!booking || !booking.id) return { cancelled: false as const, alreadyMissing: true as const, bookingId: null };
-  if (booking.status && INACTIVE.has(booking.status)) {
-    return { cancelled: false as const, alreadyMissing: true as const, bookingId: booking.id };
-  }
-
-  if (!Number.isInteger(booking.version) || booking.version! < 1) {
-    throw new FreshaSquareError("Square did not return a valid booking version for cancellation.");
-  }
-  const cancel = (version: number) => squareRequest<{ booking?: SquareBooking }>(`/bookings/${encodeURIComponent(booking!.id!)}/cancel`, {
-    method: "POST",
-    body: JSON.stringify({
-      idempotency_key: idempotencyKey(input.eventKey, booking!.id!, String(version)),
-      booking_version: version,
-    }),
+  logSquare("fresha_cancel_summary", {
+    eventKey: input.eventKey.slice(0, 48),
+    technician: input.technician,
+    oldStartAt: input.startAt,
+    oldDurationMinutes: input.durationMinutes,
+    candidates: candidates.size,
+    cancelled: cancelledIds.length,
+    alreadyAbsent: missingIds.length,
+    notOwned: notOwnedIds.length,
   });
 
-  try {
-    await cancel(booking.version!);
-  } catch (error) {
-    if (!(error instanceof FreshaSquareError)) throw error;
-    if (error.status === 404) return { cancelled: false as const, alreadyMissing: true as const, bookingId: booking.id };
-    if (error.status !== 409 && error.code !== "VERSION_MISMATCH") throw error;
-    const latest = await getSquareBooking(booking.id);
-    if (!latest) return { cancelled: false as const, alreadyMissing: true as const, bookingId: booking.id };
-    if (!isFreshaSyncMarker(latest.seller_note, input.bookingReference)) {
-      return { cancelled: false as const, alreadyMissing: false as const, notOwned: true as const, bookingId: latest.id };
-    }
-    if (latest.status && INACTIVE.has(latest.status)) {
-      return { cancelled: false as const, alreadyMissing: true as const, bookingId: latest.id };
-    }
-    if (!Number.isInteger(latest.version) || latest.version! < 1) {
-      throw new FreshaSquareError("Square did not return a valid booking version after refresh.");
-    }
-    await cancel(latest.version!);
+  const bookingIds = [...cancelledIds, ...missingIds];
+  const bookingId = bookingIds[0] ?? input.squareBookingId ?? null;
+  if (cancelledIds.length) {
+    return { cancelled: true as const, alreadyMissing: false as const, bookingId, bookingIds, cancelledCount: cancelledIds.length };
   }
-  return { cancelled: true as const, alreadyMissing: false as const, bookingId: booking.id };
+  if (!candidates.size && trackedNotOwned) {
+    return { cancelled: false as const, alreadyMissing: false as const, notOwned: true as const, bookingId: trackedNotOwned, bookingIds, cancelledCount: 0 };
+  }
+  return { cancelled: false as const, alreadyMissing: true as const, bookingId, bookingIds, cancelledCount: 0 };
 }

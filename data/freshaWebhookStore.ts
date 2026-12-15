@@ -145,7 +145,11 @@ export async function listFreshaEventsForDate(date: string): Promise<FreshaEvent
              WHERE c.event_type = 'BOOKING_CANCELLED' AND c.status = 'processed'
                AND c.event_key <> e.event_key AND c.received_at >= e.received_at
                AND ((e.booking_reference IS NOT NULL AND c.booking_reference = e.booking_reference)
-                 OR (e.square_booking_id IS NOT NULL AND c.square_booking_id = e.square_booking_id))
+                 OR (e.square_booking_id IS NOT NULL AND c.square_booking_id = e.square_booking_id)
+                 OR (e.technician IS NOT NULL AND e.start_at IS NOT NULL
+                     AND lower(COALESCE(c.old_technician, c.technician)) = lower(e.technician)
+                     AND abs(extract(epoch FROM (COALESCE(c.old_start_at, c.start_at) - e.start_at))) <= 60
+                     AND (c.booking_reference IS NULL OR e.booking_reference IS NULL OR c.booking_reference = e.booking_reference)))
   )) AS cancelled_later,
   (e.event_type <> 'BOOKING_CANCELLED' AND e.booking_reference IS NOT NULL AND EXISTS (
   SELECT 1 FROM fresha_email_webhook_events r

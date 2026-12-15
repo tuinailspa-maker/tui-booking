@@ -341,6 +341,8 @@ export async function POST(request: Request) {
           eventKey,
           eventType: parsed.eventType,
           squareBookingId: cancellation.bookingId,
+          squareBookingIds: cancellation.bookingIds,
+          cancelledCount: cancellation.cancelledCount,
         });
         if (parsed.eventType === "BOOKING_CANCELLED") {
           await fillFreshaCancelledSlot(eventKey, previousSnapshot);
@@ -349,11 +351,12 @@ export async function POST(request: Request) {
           logEvent("fresha_cancellation_applied", {
             eventKey,
             bookingReference: parsed.bookingReference,
-            matchedBy: trackedSquareId ? "tracked_square_booking" : previousSnapshot.technician && previousSnapshot.startAt ? "technician_time_window" : "none",
+            matchedBy: [trackedSquareId && "tracked_square_booking", parsed.bookingReference && "booking_reference", previousSnapshot.technician && previousSnapshot.startAt && "old_time_window"].filter(Boolean),
             slot: previousSnapshot,
+            cancelledCount: cancellation.cancelledCount,
             outcome,
           });
-          return Response.json({ ok: true, processed: true, cancelled: cancellation.cancelled, oldBlockMissing, outcome });
+          return Response.json({ ok: true, processed: true, cancelled: cancellation.cancelled, cancelledCount: cancellation.cancelledCount, oldBlockMissing, outcome });
         }
       }
 
