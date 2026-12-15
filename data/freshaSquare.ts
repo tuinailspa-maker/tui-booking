@@ -184,7 +184,9 @@ type SquareBooking = {
   status?: string;
   start_at?: string;
   seller_note?: string;
-  appointment_segments?: Array<{ duration_minutes?: number; team_member_id?: string; service_variation_id?: string }>;
+  location_id?: string;
+  customer_id?: string;
+  appointment_segments?: Array<{ duration_minutes?: number; team_member_id?: string; service_variation_id?: string; service_variation_version?: number }>;
 };
 
 async function getSquareBooking(bookingId: string) {
@@ -491,6 +493,7 @@ export async function createFreshaSquareBooking(input: {
   bookingReference: string | null;
   customer?: FreshaCustomer;
   services?: FreshaService[];
+  notes?: string | null;
 }) {
   const locationId = process.env.SQUARE_LOCATION_ID?.trim();
   const blockCustomerId = process.env.SQUARE_FRESHA_BLOCK_CUSTOMER_ID?.trim();
@@ -545,18 +548,16 @@ export async function createFreshaSquareBooking(input: {
   const customer = input.customer ?? { name: null, phone: null, email: null, hidden: false };
   const services = input.services ?? [];
   const resolvedCustomer = await resolveFreshaSquareCustomer({ customer, fallbackCustomerId: blockCustomerId });
-  // A single Fresha service maps to one Square variation; multi-service visits keep the generic block variation.
-  const matchedService = services.length === 1 ? await matchFreshaServiceVariation(services[0].name, teamMemberId) : null;
-  const usesFallbackCustomer = resolvedCustomer.source.startsWith("fallback");
+  // Always a Blocked Time on the Fresha Hold variation: staff create the real appointment, pick the
+  // final services and Check Out on Square POS themselves, so Fresha services are never auto-mapped.
   const sellerNote = buildFreshaSellerNote({
     eventType: input.eventType,
     bookingReference: input.bookingReference,
     eventKey: input.eventKey,
     serviceNames: services.map((service) => service.name),
-    fallbackCustomerName: usesFallbackCustomer ? customer.name : null,
-    technician: input.technician,
-    startAt: new Date(startMs).toISOString(),
-    durationMinutes: Math.round((endMs - startMs) / 60_000),
+    customerName: customer.name,
+    customerPhone: customer.phone,
+    notes: input.notes,
   });
 
   const startAtUtc = new Date(startMs).toISOString();
@@ -623,20 +624,14 @@ export async function createFreshaSquareBooking(input: {
 
   let customerId = resolvedCustomer.customerId;
   let customerSource: FreshaCustomerSource = resolvedCustomer.source;
-  let serviceMatched = Boolean(matchedService);
   let serviceVariationId = blockServiceVariationId;
   let result: { booking?: { id?: string } };
   try {
-    if (matchedService) {
-      serviceVariationId = matchedService.id;
-      result = await createBooking(customerId, serviceVariationId, matchedService.version ?? null, "enriched");
-    } else {
-      const block = await resolveBlock(false);
-      serviceVariationId = block.id!;
-      result = await createBooking(customerId, serviceVariationId, block.version, "enriched", `block_${block.source}`);
-    }
+    const block = await resolveBlock(false);
+    serviceVariationId = block.id!;
+    result = await createBooking(customerId, serviceVariationId, block.version, "enriched", `block_${block.source}`);
   } catch (error) {
-    const usedEnrichment = customerId !== blockCustomerId || serviceMatched;
+    const usedEnrichment = customerId !== blockCustomerId;
     const retryable = error instanceof FreshaSquareError && (error.status === 400 || error.status === 404 || error.status === 409 || error.status === 422);
     // Without enrichment, a 400 can still come from a cached service_variation_version; retry once with a fresh catalog version.
     const staleVersionSuspected = error instanceof FreshaSquareError && error.status === 400;
@@ -652,7 +647,6 @@ export async function createFreshaSquareBooking(input: {
     });
     customerId = blockCustomerId;
     customerSource = "fallback_error";
-    serviceMatched = false;
     const block = await resolveBlock(true);
     serviceVariationId = block.id!;
     result = await createBooking(customerId, serviceVariationId, block.version, "fallback", `block_${block.source}`);
@@ -666,7 +660,7 @@ export async function createFreshaSquareBooking(input: {
     customerId: maskId(customerId),
     customerSource,
     serviceVariationId: maskId(serviceVariationId),
-    serviceMatched,
+    serviceMatched: false,
   });
   if (!result.booking?.id) logSquare("create_block_missing_id", { eventKey: input.eventKey.slice(0, 48) });
   return {
@@ -677,6 +671,104 @@ export async function createFreshaSquareBooking(input: {
     squareCustomerSource: customerSource,
     sellerNote,
   };
+}
+
+export type FreshaRescheduleResult =
+  | { updated: true; bookingId: string; sellerNote: string | null }
+  | { updated: false; reason: "not_tracked" | "missing" | "not_owned" | "occupied" | "rejected"; bookingId: string | null };
+
+/**
+ * Moves the existing Fresha Blocked Time to the new start/end (and technician) with UpdateBooking,
+ * keeping its seller note so the "[FRESHA] client | Tel | Services | Note" line is preserved.
+ * Any non-updated result lets the caller fall back to cancel + recreate.
+ */
+export async function rescheduleFreshaSquareBooking(input: {
+  eventKey: string;
+  squareBookingId: string | null;
+  bookingReference: string | null;
+  technician: string;
+  startAt: string;
+  durationMinutes: number;
+}): Promise<FreshaRescheduleResult> {
+  const log = (outcome: string, extra: Record<string, unknown> = {}) => logSquare("reschedule_block_result", {
+    eventKey: input.eventKey.slice(0, 48),
+    squareBookingId: input.squareBookingId,
+    technician: input.technician,
+    startAt: input.startAt,
+    durationMinutes: input.durationMinutes,
+    outcome,
+    ...extra,
+  });
+  if (!input.squareBookingId) {
+    log("not_tracked");
+    return { updated: false, reason: "not_tracked", bookingId: null };
+  }
+
+  let existing: SquareBooking | null = null;
+  try {
+    existing = await getSquareBooking(input.squareBookingId);
+  } catch (error) {
+    if (!(error instanceof FreshaSquareError) || error.status !== 404) throw error;
+  }
+  if (!existing?.id || (existing.status && INACTIVE.has(existing.status))) {
+    log("missing", { status: existing?.status ?? null });
+    return { updated: false, reason: "missing", bookingId: existing?.id ?? null };
+  }
+  if (!isFreshaSyncMarker(existing.seller_note, input.bookingReference)) {
+    log("not_owned");
+    return { updated: false, reason: "not_owned", bookingId: existing.id };
+  }
+
+  const teamMemberId = await squareTeamMemberId(input.technician);
+  const { bookings, startMs, endMs } = await findBookings({ teamMemberId, startAt: input.startAt, durationMinutes: input.durationMinutes });
+  for (const booking of bookings) {
+    if (!booking.id || booking.id === existing.id || (booking.status && INACTIVE.has(booking.status))) continue;
+    let segmentStart = booking.start_at ? Date.parse(booking.start_at) : Number.NaN;
+    if (!Number.isFinite(segmentStart)) continue;
+    for (const segment of booking.appointment_segments ?? []) {
+      const segmentEnd = segmentStart + (segment.duration_minutes ?? 0) * 60_000;
+      if (segment.team_member_id === teamMemberId && segmentEnd > startMs && segmentStart < endMs) {
+        log("occupied", { conflictingBookingId: booking.id });
+        return { updated: false, reason: "occupied", bookingId: existing.id };
+      }
+      segmentStart = segmentEnd;
+    }
+  }
+
+  const segment = existing.appointment_segments?.[0];
+  if (!segment?.service_variation_id || !Number.isInteger(existing.version)) {
+    log("rejected", { error: "Existing block has no service variation or version." });
+    return { updated: false, reason: "rejected", bookingId: existing.id };
+  }
+  const version = Number.isInteger(segment.service_variation_version) && segment.service_variation_version! > 0
+    ? segment.service_variation_version!
+    : (await resolveServiceVariationVersion(segment.service_variation_id, true)).version;
+  const startAtUtc = new Date(startMs).toISOString();
+  try {
+    const response = await squareRequest<{ booking?: SquareBooking }>(`/bookings/${encodeURIComponent(existing.id)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        idempotency_key: idempotencyKey(input.eventKey, existing.id, "reschedule", String(existing.version)),
+        booking: {
+          version: existing.version,
+          start_at: startAtUtc,
+          appointment_segments: [{
+            duration_minutes: Math.round(input.durationMinutes),
+            service_variation_id: segment.service_variation_id,
+            service_variation_version: version,
+            team_member_id: teamMemberId,
+          }],
+          ...(existing.seller_note ? { seller_note: existing.seller_note } : {}),
+        },
+      }),
+    });
+    log("updated");
+    return { updated: true, bookingId: response.booking?.id ?? existing.id, sellerNote: existing.seller_note ?? null };
+  } catch (error) {
+    if (!(error instanceof FreshaSquareError) || ![400, 404, 409, 422].includes(error.status ?? 0)) throw error;
+    log("rejected", { squareStatus: error.status ?? null, squareCode: error.code ?? null, error: error.message.slice(0, 300) });
+    return { updated: false, reason: "rejected", bookingId: existing.id };
+  }
 }
 
 type CancelMatchReason = "tracked_square_booking" | "booking_reference" | "old_time_window";

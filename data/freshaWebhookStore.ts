@@ -29,6 +29,7 @@ export type LatestFreshaBooking = {
   customer_phone: string | null;
   customer_email: string | null;
   services: FreshaService[] | null;
+  seller_note: string | null;
 };
 
 export type FreshaEventRow = {
@@ -98,7 +99,7 @@ export async function getFreshaEventStatus(eventKey: string): Promise<string | n
 export async function getLatestFreshaBooking(bookingReference: string): Promise<LatestFreshaBooking | null> {
   const result = await reportsDb.execute(sql`
     SELECT event_type, square_booking_id, technician, start_at, duration_minutes,
-           customer_name, customer_phone, customer_email, services
+           customer_name, customer_phone, customer_email, services, seller_note
     FROM fresha_email_webhook_events
     WHERE booking_reference = ${bookingReference} AND status = 'processed'
     ORDER BY received_at DESC, updated_at DESC

@@ -24,6 +24,8 @@ export type FreshaDetailsDiagnostics = {
 export type FreshaBookingDetails = {
   customer: FreshaCustomer;
   services: FreshaService[];
+  /** Client notes / special requests written on the Fresha booking. */
+  notes: string | null;
   diagnostics: FreshaDetailsDiagnostics;
 };
 
@@ -234,6 +236,30 @@ function extractCustomerName(lines: string[], subject: string, technicians: stri
   return { name: null, index: -1, source: "none" as const };
 }
 
+const NOTES_LABEL = /^(?:client\s+|customer\s+|booking\s+|appointment\s+)?(?:notes?|special\s+requests?|requests?|comments?|commentaires?|remarques?|demandes?\s+sp[ée]ciales?|note\s+du\s+client|notes?\s+(?:du|de\s+la)\s+(?:client|r[ée]servation|rendez-vous))\s*(?:[:\-–]\s*(.*)|$)/i;
+const NOTES_STOP = /^(?:services?|prestations?|appointment|booking|rendez-vous|r[ée]servation|date|time|heure|staff|with|avec|client|customer|ref(?:erence)?|location|address|adresse|total|subtotal|price|prix|view|manage|g[ée]rer|cancel|annuler|reschedule|thanks|thank you|merci|fresha)\b/i;
+const EMPTY_NOTE = /^(?:none|no notes?|n\/a|na|-+|aucune?|pas de notes?|sans notes?)\.?$/i;
+
+/** Reads "Notes: ..." / "Special requests" (inline or on the following lines) from a Fresha booking email. */
+function extractBookingNotes(lines: string[]) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const match = lines[index].match(NOTES_LABEL);
+    if (!match) continue;
+    const parts: string[] = [];
+    if (match[1]?.trim()) parts.push(match[1].trim());
+    else {
+      for (let next = index + 1; next < lines.length && parts.length < 3; next += 1) {
+        const line = lines[next];
+        if (NOTES_STOP.test(line) || NOTES_LABEL.test(line) || /:\s*\S/.test(line) && /^[A-Za-zÀ-ÿ ]{2,25}:/.test(line)) break;
+        parts.push(line);
+      }
+    }
+    const note = parts.join(" ").replace(/\s+/g, " ").replace(/^["“]|["”]$/g, "").trim();
+    if (note && !EMPTY_NOTE.test(note)) return note.slice(0, 200);
+  }
+  return null;
+}
+
 export function extractFreshaBookingDetails(
   text: string,
   options: { subject?: string; technicians: string[]; excludedEmails?: string[]; excludedPhones?: string[] },
@@ -289,6 +315,7 @@ export function extractFreshaBookingDetails(
   return {
     customer: { name: nameResult.name, phone, email, hidden },
     services,
+    notes: extractBookingNotes(lines),
     diagnostics: {
       customerNameSource: nameResult.source,
       phoneSource,
