@@ -20,6 +20,8 @@
 .pending { color: #9a7432; }
 .failed { color: #9b3d32; }
 .muted { color: var(--muted); }
+.cancelled { opacity: 0.6; }
+.cancelled .customer, .cancelled .when strong { text-decoration: line-through; }
 .services { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 0; padding: 8px 10px; background: rgba(0, 0, 0, .025); list-style: none; }
 .services li { display: flex; justify-content: space-between; gap: 12px; color: var(--ink); font-size: 12px; line-height: 1.5; }
 .total { padding-top: 4px; border-top: 1px dashed var(--line); font-weight: 600; }

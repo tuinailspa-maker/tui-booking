@@ -6,6 +6,7 @@ import { containsFreshaSyncMarker } from "@/data/freshaLoopGuard";
 import { cancelFreshaSquareBooking, createFreshaSquareBooking, FreshaSquareError } from "@/data/freshaSquare";
 import {
   claimFreshaEvent,
+  fillFreshaCancelledSlot,
   getFreshaEventStatus,
   getLatestFreshaBooking,
   markFreshaEventFailed,
@@ -342,8 +343,17 @@ export async function POST(request: Request) {
           squareBookingId: cancellation.bookingId,
         });
         if (parsed.eventType === "BOOKING_CANCELLED") {
-          await markFreshaEventProcessed(eventKey, null);
-          return Response.json({ ok: true, processed: true, cancelled: cancellation.cancelled, oldBlockMissing });
+          await fillFreshaCancelledSlot(eventKey, previousSnapshot);
+          // Storing the released Square ID lets /admin mark the original Fresha booking row as cancelled.
+          await markFreshaEventProcessed(eventKey, cancellation.bookingId ?? trackedSquareId);
+          logEvent("fresha_cancellation_applied", {
+            eventKey,
+            bookingReference: parsed.bookingReference,
+            matchedBy: trackedSquareId ? "tracked_square_booking" : previousSnapshot.technician && previousSnapshot.startAt ? "technician_time_window" : "none",
+            slot: previousSnapshot,
+            outcome,
+          });
+          return Response.json({ ok: true, processed: true, cancelled: cancellation.cancelled, oldBlockMissing, outcome });
         }
       }
 
