@@ -5,7 +5,7 @@ import { isVerifiedOwner } from "@/data/teamAccess";
 import { REPORT_USER_ID, reportsDb, serviceRevenueReports } from "@/data/reports-db";
 import { getAppointmentMergeContext, matchesMergedBookingIds } from "@/data/appointmentMerges";
 import { bumpSquareSyncVersion } from "@/data/squareSync";
-import { torontoDate, walkInBookingId } from "@/data/squareCheckoutSync";
+import { bookingSourceForCheckout, torontoDate, walkInBookingId } from "@/data/squareCheckoutSync";
 import { normalizeReportServices, type ReportModifier, type ReportServiceLine } from "@/data/reportServices";
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -124,7 +124,10 @@ export async function PUT(request: Request) {
       }
     }
 
-    const existing = await reportsDb.select().from(serviceRevenueReports).where(scope).orderBy(asc(serviceRevenueReports.guestIndex));
+    const [existing, source] = await Promise.all([
+      reportsDb.select().from(serviceRevenueReports).where(scope).orderBy(asc(serviceRevenueReports.guestIndex)),
+      bookingSourceForCheckout([bookingId, ...(mergeContext?.role === "primary" ? mergeContext.secondaryBookingIds : [])], squareOrderId),
+    ]);
     const now = new Date();
     if (existing.length > 0) {
       const shares = allocate(tipCents!, existing.map((row) => Number(row.serviceSubtotal) || 0));
@@ -138,6 +141,7 @@ export async function PUT(request: Request) {
           squareOrderId,
           squareTipAmount: null,
           technician: technicians[position] || row.technician,
+          source,
           updatedAt: now,
         }).where(eq(serviceRevenueReports.id, row.id));
       }
@@ -163,6 +167,7 @@ export async function PUT(request: Request) {
           squareTipAmount: null,
           discountAmount: "0.00",
           appointmentAt,
+          source,
           updatedAt: now,
         });
       }

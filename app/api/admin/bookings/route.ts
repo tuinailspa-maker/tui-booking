@@ -9,6 +9,7 @@ import { BUSINESS_TIME_ZONE, isWithinBusinessHours } from "@/data/staffSchedule"
 import { getSquareAvailableStarts } from "@/data/squareAvailability";
 import { buildWeeklyShiftsForDate, subtractBusyFromShifts, type StaffShiftWindow, type StaffShiftsMap } from "@/data/adminShifts";
 import { getServiceVariationLinks } from "@/data/squareVariations";
+import { sourceFromNotes } from "@/data/bookingSource";
 import { buildGuestSegments, SegmentMappingError, type AppointmentSegment } from "@/data/squareSegments";
 import { extendVariationIndex, groupSquareBookings, loadVariationIndex, segmentVariationIds, reconcileSquareCheckouts, resolveBookingSelection, type ReconciledCheckout } from "@/data/squareCheckoutSync";
 
@@ -411,6 +412,7 @@ export async function GET(request: Request) {
         segments: segmentTimeline,
         sellerNote: booking.seller_note ?? "",
         customerNote: booking.customer_note ?? "",
+        source: sourceFromNotes(booking.seller_note, booking.customer_note),
         durationMinutes: segments.reduce((sum, segment) => sum + (segment.duration_minutes ?? 0), 0),
       };
     });
@@ -444,6 +446,7 @@ export async function GET(request: Request) {
         otherDateFrom: guests.map((guest) => guest.otherDateFrom).find((value) => value) ?? null,
         customerName: guests[0].customerName,
         phone: guests[0].phone,
+        source: guests.some((guest) => guest.source === "fresha") ? "fresha" : "direct",
         technicians: Array.from(new Set(guests.flatMap((guest) => guest.technician.split(", ")))),
         serviceIds: guests.map((guest) => guest.serviceIds),
         addOns: guests.map((guest) => guest.addOns),

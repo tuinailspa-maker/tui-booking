@@ -28,6 +28,7 @@ export type CalendarBooking = {
   otherDateFrom?: string | null;
   customerName: string;
   phone?: string;
+  source?: "fresha" | "direct";
   estimatedSubtotal?: number;
   technicians: string[];
   durationMinutes: number;
@@ -421,6 +422,7 @@ export function AppointmentCalendar({
                 <strong>{bookingTimeSummary(booking, showArrivalTimes)}</strong>
                 <span>
                   <b>{booking.customerName || "Walk-in guest"}</b>
+                  {booking.source === "fresha" && <i className="admin-source-badge is-fresha">Fresha</i>}
                   {booking.otherDateFrom && (
                     <i className="admin-flag-other-date" title={OTHER_DATE_TITLE}>
                       Different appointment date · {otherDateLabel(booking.otherDateFrom, true)}
@@ -639,6 +641,7 @@ export function AppointmentCalendar({
                               {timeLabel(start)} – {timeLabel(start + duration)}
                             </strong>
                             <b>{booking.customerName || "Walk-in guest"}</b>
+                            {booking.source === "fresha" && <i className="admin-source-badge is-fresha">Fresha</i>}
                             {booking.otherDateFrom && (
                               <i className="admin-flag-other-date" title={OTHER_DATE_TITLE}>
                                 Different date · {otherDateLabel(booking.otherDateFrom, false)}
