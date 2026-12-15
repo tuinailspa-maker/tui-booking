@@ -423,6 +423,49 @@ function rangeMinutes(text: string, start: ClockTime, end: ClockTime | undefined
   return elapsed >= 5 && elapsed <= 12 * 60 ? elapsed : null;
 }
 
+const MAX_RANGE_GAP_MINUTES = 30;
+
+/**
+ * Fresha lists each service of one visit as its own range ("1:00 PM - 2:00 PM", "2:00 PM - 2:35 PM").
+ * Chains consecutive ranges after the start time and returns earliest start -> latest end.
+ */
+function appointmentSpan(text: string, times: ClockTime[], start: ClockTime, regionEnd: number) {
+  const startMinutes = start.hour * 60 + start.minute;
+  let spanEnd: number | null = null;
+  let ranges = 0;
+  const startIndex = times.indexOf(start);
+  for (let index = startIndex; index < times.length - 1; index += 1) {
+    const from = times[index];
+    if (from.index >= regionEnd) break;
+    const elapsed = rangeMinutes(text, from, times[index + 1]);
+    if (elapsed === null) continue;
+    let offset = from.hour * 60 + from.minute - startMinutes;
+    if (offset < 0) offset += 24 * 60;
+    if (offset > 12 * 60) continue;
+    if (spanEnd !== null && offset > spanEnd + MAX_RANGE_GAP_MINUTES) break;
+    if (spanEnd === null && offset !== 0) break;
+    spanEnd = Math.max(spanEnd ?? 0, offset + elapsed);
+    ranges += 1;
+    index += 1;
+  }
+  return spanEnd !== null && spanEnd >= 5 && spanEnd <= 12 * 60 ? { minutes: spanEnd, ranges } : null;
+}
+
+/** Several same-day slots in one email describe the same visit; merge them into one earliest-start/latest-end slot. */
+function mergeSameDaySlots(slots: Slot[]): Slot | undefined {
+  const timed = slots.filter((slot) => slot.startIso);
+  const first = timed[0] ?? slots[0];
+  if (!first?.startIso) return first;
+  const sameDay = timed.filter((slot) => slot.date.year === first.date.year && slot.date.month === first.date.month && slot.date.day === first.date.day);
+  if (sameDay.length < 2) return first;
+  const earliest = sameDay.reduce((best, slot) => (Date.parse(slot.startIso!) < Date.parse(best.startIso!) ? slot : best));
+  const startMs = Date.parse(earliest.startIso!);
+  const endMs = Math.max(...sameDay.map((slot) => Date.parse(slot.startIso!) + (slot.durationMinutes ?? 0) * 60_000));
+  const total = Math.round((endMs - startMs) / 60_000);
+  if (total < 5 || total > 12 * 60 || total <= (earliest.durationMinutes ?? 0)) return earliest;
+  return { ...earliest, durationMinutes: total, durationSource: sameDay.some((slot) => slot.durationSource === "range") ? "range" : "explicit" };
+}
+
 function localDateTimeToIso(date: CalendarDate, time: ClockTime, timeZone: string): string | null {
   let formatter: Intl.DateTimeFormat;
   try {
@@ -465,8 +508,12 @@ function buildSlots(text: string, language: Language, timeZone: string, now: Dat
     let durationMinutes: number | null = null;
     let durationSource: Slot["durationSource"] = "none";
     if (start) {
-      durationMinutes = rangeMinutes(text, start, times[times.indexOf(start) + 1]);
-      if (durationMinutes !== null) durationSource = "range";
+      const spanEnd = Math.min(dates[dateIndex + 1]?.index ?? text.length, date.endIndex + 2000);
+      const span = appointmentSpan(text, times, start, spanEnd);
+      if (span) {
+        durationMinutes = span.minutes;
+        durationSource = "range";
+      }
     }
     if (durationMinutes === null) {
       const regionStart = Math.min(date.index, start?.index ?? date.index);
@@ -558,7 +605,7 @@ function snapshotFromSlot(slot: Slot | undefined, text: string, fallbackTechnici
 
 function snapshotFromText(text: string, language: Language, timeZone: string, now: Date, fallbackTechnician: string | null) {
   const { slots } = buildSlots(text, language, timeZone, now);
-  return snapshotFromSlot(slots.find((slot) => slot.start) ?? slots[0], text, fallbackTechnician);
+  return snapshotFromSlot(mergeSameDaySlots(slots), text, fallbackTechnician);
 }
 
 function labeledAppointmentSections(text: string) {
@@ -703,12 +750,11 @@ export function parseFreshaEmail(
     diagnostics.technicianSource = primary.technicianSource;
     const weekdayDate = dates.find((date) => date.weekday)?.weekday;
     if (weekdayDate) diagnostics.weekdayDate = { weekday: weekdayDate.name, offsetDays: weekdayDate.offsetDays, rolledForwardWeek: weekdayDate.rolledForwardWeek };
-    // A "12:15 - 13:00" range is the booked total and wins. Otherwise an explicit "30min" near the date is often
-    // just the first service's line, so the per-service sum replaces it when it is larger.
+    // The visit lasts at least as long as all of its services together; a single range or "30min"
+    // near the date is often only the first service line, so a larger per-service sum replaces it.
     if (
       appointment.startAt &&
-      summable &&
-      primary.durationSource !== "range" &&
+      (summable || (servicesTotalValid && validServiceDurations.length > 1)) &&
       (appointment.durationMinutes === null || appointment.durationMinutes < servicesTotal)
     ) {
       appointment.durationMinutes = servicesTotal;
@@ -774,7 +820,7 @@ export function parseFreshaEmail(
     return finish(appointment, { ...oldResult.snapshot }, { ...newResult, snapshot: appointment });
   }
 
-  const primary = snapshotFromSlot(slotsWithTime[0] ?? slots[0], body, null);
+  const primary = snapshotFromSlot(mergeSameDaySlots(slots), body, null);
   const appointment = { ...primary.snapshot };
   return finish(
     appointment,
