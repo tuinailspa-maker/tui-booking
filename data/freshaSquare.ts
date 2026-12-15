@@ -296,7 +296,7 @@ export async function resolveFreshaSquareCustomer(input: { customer: FreshaCusto
   }
 }
 
-type CatalogVariation = { id: string; version: number | null; itemName: string; variationName: string; teamMemberIds: string[] | null };
+type CatalogVariation = { id: string; version: number | null; itemName: string; variationName: string; teamMemberIds: string[] | null; priceCents: number | null };
 const CATALOG_TTL_MS = 10 * 60_000;
 let catalogCache: { fetchedAt: number; variations: CatalogVariation[] } | null = null;
 
@@ -308,7 +308,7 @@ async function bookableVariations(fresh = false): Promise<CatalogVariation[] | n
     let pages = 0;
     do {
       const data = await squareRequest<{
-        items?: { item_data?: { name?: string; variations?: { id?: string; version?: number; is_deleted?: boolean; item_variation_data?: { name?: string; available_for_booking?: boolean; team_member_ids?: string[] } }[] } }[];
+        items?: { item_data?: { name?: string; variations?: { id?: string; version?: number; is_deleted?: boolean; item_variation_data?: { name?: string; available_for_booking?: boolean; team_member_ids?: string[]; price_money?: { amount?: number } } }[] } }[];
         cursor?: string;
       }>("/catalog/search-catalog-items", {
         method: "POST",
@@ -324,6 +324,7 @@ async function bookableVariations(fresh = false): Promise<CatalogVariation[] | n
             itemName: item.item_data?.name ?? "",
             variationName: details?.name ?? "",
             teamMemberIds: details?.team_member_ids ?? null,
+            priceCents: Number.isFinite(details?.price_money?.amount) ? details!.price_money!.amount! : null,
           });
         }
       }
@@ -402,9 +403,14 @@ async function resolveBlockServiceVariation(configuredId: string, teamMemberId: 
   const preferredName = process.env.SQUARE_FRESHA_BLOCK_SERVICE_NAME?.trim();
   const label = (variation: CatalogVariation) => `${variation.itemName} ${variation.variationName}`;
   const byConfiguredName = preferredName ? usable.find((variation) => normalizeTechnicianName(label(variation)).includes(normalizeTechnicianName(preferredName))) : undefined;
-  const byKeyword = usable.find((variation) => BLOCK_NAME_PATTERN.test(label(variation)));
-  const replacement = byConfiguredName ?? byKeyword ?? usable[0];
-  const source: BlockVariationSource = byConfiguredName || byKeyword ? "catalog_name_match" : replacement ? "catalog_any_bookable" : "unresolved";
+  // "Fresha Hold / Blocked" ($0 CAD) is the dedicated block service; it wins over other keyword matches.
+  const isFree = (variation: CatalogVariation) => !variation.priceCents;
+  const isFreshaHold = (variation: CatalogVariation) => /\bfresha\b/i.test(label(variation)) && /\b(hold|block(ed)?)\b/i.test(label(variation));
+  const byFreshaHold = usable.find((variation) => isFreshaHold(variation) && isFree(variation)) ?? usable.find(isFreshaHold);
+  const keywordMatches = usable.filter((variation) => BLOCK_NAME_PATTERN.test(label(variation)));
+  const byKeyword = keywordMatches.find(isFree) ?? keywordMatches[0];
+  const replacement = byConfiguredName ?? byFreshaHold ?? byKeyword ?? usable.find(isFree) ?? usable[0];
+  const source: BlockVariationSource = byConfiguredName || byFreshaHold || byKeyword ? "catalog_name_match" : replacement ? "catalog_any_bookable" : "unresolved";
 
   logSquare("block_service_variation_not_found", {
     configuredId: maskId(configuredId),
