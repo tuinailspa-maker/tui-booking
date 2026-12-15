@@ -18,11 +18,12 @@ export type ReportRecord = {
   discountAmount: string | null;
   appointmentAt: string | null;
   transactedAt: string;
+  source?: "fresha" | "direct";
 };
 
 export type ReportPayload = { records: ReportRecord[]; role: "owner" | "staff"; viewer: string };
 
-export type ReportRow = { id: string; client: string; time: string; service: string; price: number; discount: number; tps: number; tvq: number; tax: number; tips: number; total: number };
+export type ReportRow = { id: string; client: string; time: string; service: string; price: number; discount: number; tps: number; tvq: number; tax: number; tips: number; total: number; fresha?: boolean };
 type Totals = { count: number; price: number; discount: number; tps: number; tvq: number; tax: number; tips: number; total: number };
 type TechnicianSection = { technician: string; rows: ReportRow[]; totals: Totals };
 
@@ -75,6 +76,7 @@ export function toRow(record: ReportRecord): ReportRow {
     tax,
     tips,
     total: cents(price - discount + tax + tips),
+    fresha: record.source === "fresha",
   };
 }
 
@@ -136,6 +138,11 @@ function thermalHtml(dateLabel: string, sections: TechnicianSection[], grand: To
     <div class="rule"></div>
     ${line("Clients", String(section.totals.count))}${line("Service price", money(section.totals.price))}${line("Discount", discountMoney(section.totals.discount))}${line("TPS (5%)", money(section.totals.tps))}${line("TVQ (9.975%)", money(section.totals.tvq))}${line("Tips", money(section.totals.tips))}
     <div class="ln b big"><span>TECH TOTAL</span><span>${money(section.totals.total)}</span></div></div>`).join("");
+  const allRows = sections.flatMap((section) => section.rows);
+  const freshaRows = allRows.filter((row) => row.fresha);
+  const directRows = allRows.filter((row) => !row.fresha);
+  const sumTotal = (rows: ReportRow[]) => cents(rows.reduce((sum, row) => sum + row.total, 0));
+  const sourceBlock = freshaRows.length ? `<div class="rule"></div>${line(`Fresha (${freshaRows.length})`, money(sumTotal(freshaRows)))}${line(`Direct (${directRows.length})`, money(sumTotal(directRows)))}` : "";
   const grandBlock = grand ? `<div class="rule dbl"></div><div class="tech">ALL STAFF</div>${line("Clients", String(grand.count))}${line("Service price", money(grand.price))}${line("Discount", discountMoney(grand.discount))}${line("TPS (5%)", money(grand.tps))}${line("TVQ (9.975%)", money(grand.tvq))}${line("Tips", money(grand.tips))}<div class="ln b big"><span>GRAND TOTAL</span><span>${money(grand.total)}</span></div>` : "";
   return `<!doctype html><html><head><meta charset="utf-8"><title>End of Day ${escapeHtml(dateLabel)}</title><style>
     @page { size: 58mm auto; margin: 0; }
@@ -154,7 +161,7 @@ function thermalHtml(dateLabel: string, sections: TechnicianSection[], grand: To
   </style></head><body>
     <div class="hd"><h1>${SPA.name}</h1><p>${escapeHtml(SPA.address)}</p><p>Tel: ${SPA.phone}</p><p>GST: ${SPA.gst}</p><p>QST: ${SPA.qst}</p></div>
     <div class="rule"></div><div class="title">END OF DAY · TỔNG KẾT NGÀY</div><div class="ln"><span>Date</span><span>${escapeHtml(dateLabel)}</span></div>
-    <div class="rule"></div>${body || "<p>No checkouts recorded.</p>"}${grandBlock}
+    <div class="rule"></div>${body || "<p>No checkouts recorded.</p>"}${sourceBlock}${grandBlock}
     <div class="rule"></div><div class="ft">Printed ${escapeHtml(new Date().toLocaleString("en-CA", { timeZone: "America/Toronto" }))}</div>
   </body></html>`;
 }

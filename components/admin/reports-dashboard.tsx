@@ -19,7 +19,19 @@ type ReportRecord = {
   paymentMethod: "Card" | "Cash";
   squareOrderId: string | null;
   squareTipAmount: string | null;
+  source?: "fresha" | "direct";
 };
+
+type SourceFilter = "all" | "fresha" | "direct";
+const isFresha = (record: ReportRecord) => record.source === "fresha";
+
+function sourceTotals(rows: ReportRecord[]) {
+  return {
+    sales: rows.reduce((sum, record) => sum + Number(record.serviceSubtotal), 0),
+    tips: rows.reduce((sum, record) => sum + Number(record.tipAmount), 0),
+    bookings: new Set(rows.map((record) => record.bookingId)).size,
+  };
+}
 
 type ReportsPayload = { records: ReportRecord[]; technicians?: string[]; webhookConfigured: boolean };
 type Period = "today" | "week" | "biweekly" | "custom";
@@ -136,7 +148,14 @@ export function ReportsDashboard() {
   const presentOptionTechnicians = OPTION_TECHNICIANS.filter((name) => records.some((record) => record.technician === name));
   const unassigned = records.filter((record) => record.technician === "Unassigned");
   const technicianRows = [...technicianNames.map((name) => ({ name, records: records.filter((record) => record.technician === name) })), ...presentOptionTechnicians.map((name) => ({ name, records: records.filter((record) => record.technician === name) })), { name: "Unassigned", records: unassigned }, { name: "Total", records }];
-  const visibleRecords = useMemo(() => records.filter((record) => !technicianFilter || (technicianFilter === "Unassigned" ? record.technician === "Unassigned" : technicianFilter === "Total" || record.technician === technicianFilter)), [records, technicianFilter]);
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const sourceRows = useMemo(() => [
+    { id: "all" as const, label: "All sources", ...sourceTotals(records) },
+    { id: "fresha" as const, label: "Fresha Marketplace", ...sourceTotals(records.filter(isFresha)) },
+    { id: "direct" as const, label: "Direct / Walk-in", ...sourceTotals(records.filter((record) => !isFresha(record))) },
+  ], [records]);
+  const visibleRecords = useMemo(() => records.filter((record) => (!technicianFilter || (technicianFilter === "Unassigned" ? record.technician === "Unassigned" : technicianFilter === "Total" || record.technician === technicianFilter))
+    && (sourceFilter === "all" || (sourceFilter === "fresha") === isFresha(record))), [records, technicianFilter, sourceFilter]);
 
   async function syncPayments() {
     setPaymentSyncing(true);
@@ -202,10 +221,17 @@ export function ReportsDashboard() {
         </button>;
       })}
     </div>
-    <div className="reports-table-heading"><div><h3>{technicianFilter ? `${technicianFilter} transactions` : "All transactions"}</h3><span>{visibleRecords.length} guest {visibleRecords.length === 1 ? "record" : "records"}</span></div><button type="button" className="reports-clear-filter" onClick={() => setTechnicianFilter(null)} disabled={!technicianFilter}>Clear technician filter</button></div>
-    <div className="reports-table-wrap"><table className="reports-table"><thead><tr><th>Date / time</th><th>Guest</th><th>Technician</th><th>Services</th><th>Service sales</th><th>Tip</th><th>Payment</th><th>Square order</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>
-      {visibleRecords.map((record) => <tr key={record.id}><td>{new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "short", timeZone: "America/Toronto" }).format(new Date(record.transactedAt))}</td><td>{record.guestName}<small>{record.bookingId}</small></td><td>{record.technician}</td><td><div className={styles.serviceLines}>{record.services.length ? record.services.map((service, serviceIndex) => <div className={styles.serviceLine} key={`${service.name}-${serviceIndex}`}><span>{service.name}<small>{service.durationMinutes !== undefined ? `${service.durationMinutes} min · ` : ""}{money(Number(service.amount) || 0)}</small>{service.modifiers?.map((modifier, modifierIndex) => <small className={styles.serviceModifier} key={`${modifier.name}-${modifierIndex}`}>↳ {modifier.name}{modifier.durationMinutes !== undefined ? ` · ${modifier.durationMinutes} min` : ""} · {money(Number(modifier.amount) || 0)}</small>)}</span></div>) : "—"}</div></td><td>{money(Number(record.serviceSubtotal))}</td><td>{money(Number(record.tipAmount))}{record.squareTipAmount !== null && <small>Square synced</small>}</td><td><span className={`reports-payment is-${record.paymentMethod.toLowerCase()}`}>{record.paymentMethod}</span></td><td>{record.squareOrderId ?? "—"}</td><td><button type="button" className={styles.editPayment} onClick={() => setPaymentTarget({ bookingId: record.bookingId, title: record.guestName, startAt: record.transactedAt })} aria-label={`Edit payment for ${record.guestName}`}>Edit</button></td></tr>)}
-      {visibleRecords.length === 0 && <tr><td className="reports-empty" colSpan={9}>{reports.isLoading ? "Loading transactions…" : "No checkout transactions in this date range yet."}</td></tr>}
+    <div className={styles.sourceSummary} role="group" aria-label="Revenue by booking source · filters the transactions list">
+      {sourceRows.map((row) => <button key={row.id} type="button" className={styles.sourceTile} aria-pressed={sourceFilter === row.id} onClick={() => setSourceFilter(row.id)}>
+        <span>{row.label}</span>
+        <strong>{money(row.sales + row.tips)}</strong>
+        <small>{money(row.sales)} sales · {money(row.tips)} tips · {row.bookings} {row.bookings === 1 ? "booking" : "bookings"}</small>
+      </button>)}
+    </div>
+    <div className="reports-table-heading"><div><h3>{technicianFilter ? `${technicianFilter} transactions` : "All transactions"}{sourceFilter !== "all" && ` · ${sourceFilter === "fresha" ? "Fresha" : "Direct / Walk-in"}`}</h3><span>{visibleRecords.length} guest {visibleRecords.length === 1 ? "record" : "records"}</span></div><button type="button" className="reports-clear-filter" onClick={() => setTechnicianFilter(null)} disabled={!technicianFilter}>Clear technician filter</button></div>
+    <div className="reports-table-wrap"><table className="reports-table"><thead><tr><th>Date / time</th><th>Guest</th><th>Source</th><th>Technician</th><th>Services</th><th>Service sales</th><th>Tip</th><th>Payment</th><th>Square order</th><th><span className="sr-only">Actions</span></th></tr></thead><tbody>
+      {visibleRecords.map((record) => <tr key={record.id}><td>{new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeStyle: "short", timeZone: "America/Toronto" }).format(new Date(record.transactedAt))}</td><td>{record.guestName}<small>{record.bookingId}</small></td><td><span className={`admin-source-badge ${isFresha(record) ? "is-fresha" : "is-direct"}`}>{isFresha(record) ? "Fresha" : "Direct / Salon"}</span></td><td>{record.technician}</td><td><div className={styles.serviceLines}>{record.services.length ? record.services.map((service, serviceIndex) => <div className={styles.serviceLine} key={`${service.name}-${serviceIndex}`}><span>{service.name}<small>{service.durationMinutes !== undefined ? `${service.durationMinutes} min · ` : ""}{money(Number(service.amount) || 0)}</small>{service.modifiers?.map((modifier, modifierIndex) => <small className={styles.serviceModifier} key={`${modifier.name}-${modifierIndex}`}>↳ {modifier.name}{modifier.durationMinutes !== undefined ? ` · ${modifier.durationMinutes} min` : ""} · {money(Number(modifier.amount) || 0)}</small>)}</span></div>) : "—"}</div></td><td>{money(Number(record.serviceSubtotal))}</td><td>{money(Number(record.tipAmount))}{record.squareTipAmount !== null && <small>Square synced</small>}</td><td><span className={`reports-payment is-${record.paymentMethod.toLowerCase()}`}>{record.paymentMethod}</span></td><td>{record.squareOrderId ?? "—"}</td><td><button type="button" className={styles.editPayment} onClick={() => setPaymentTarget({ bookingId: record.bookingId, title: record.guestName, startAt: record.transactedAt })} aria-label={`Edit payment for ${record.guestName}`}>Edit</button></td></tr>)}
+      {visibleRecords.length === 0 && <tr><td className="reports-empty" colSpan={10}>{reports.isLoading ? "Loading transactions…" : "No checkout transactions in this date range yet."}</td></tr>}
     </tbody></table></div>
     <p className="reports-payroll-note">Estimated turns = pre-tax service sales ÷ $15. Square tip sync refreshes recorded tips for matching orders; payment method remains the staff selection made at checkout.</p>
     {paymentTarget && <PaymentOverrideDialog target={paymentTarget} staffNames={technicianNames} onClose={() => setPaymentTarget(null)} onSaved={() => void reports.mutate()} />}

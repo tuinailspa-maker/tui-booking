@@ -4,7 +4,7 @@ import { and, asc, eq, gte, lte } from "drizzle-orm";
 import { isVerifiedOwner, verifyAdminSession } from "@/data/teamAccess";
 import { REPORT_USER_ID, reportsDb, serviceRevenueReports } from "@/data/reports-db";
 import { getAppointmentMergeContext, matchesMergedBookingIds } from "@/data/appointmentMerges";
-import { ADMIN_LOCATION_ID } from "@/data/squareCheckoutSync";
+import { ADMIN_LOCATION_ID, bookingSourceForCheckout } from "@/data/squareCheckoutSync";
 import { getStaffRoster } from "@/data/squareStaff";
 import { normalizeReportServices, type ReportModifier, type ReportServiceLine } from "@/data/reportServices";
 
@@ -112,6 +112,7 @@ export async function POST(request: Request) {
   const appointmentAtInput = typeof payload.appointmentAt === "string" ? new Date(payload.appointmentAt) : null;
   const appointmentAt = appointmentAtInput && !Number.isNaN(appointmentAtInput.getTime()) ? appointmentAtInput : null;
   const transactionDate = new Date();
+  const source = await bookingSourceForCheckout([bookingId, ...(mergeContext?.role === "primary" ? mergeContext.secondaryBookingIds : [])], squareOrderId);
   const record = {
     id: createHash("sha256").update(`${bookingId}:${guestIndex}`).digest("hex"),
     userId: REPORT_USER_ID,
@@ -128,6 +129,7 @@ export async function POST(request: Request) {
     squareOrderId,
     discountAmount: discountAmount.toFixed(2),
     appointmentAt,
+    source,
     updatedAt: transactionDate,
   };
   try {
@@ -149,6 +151,7 @@ export async function POST(request: Request) {
         squareTipAmount: null,
         discountAmount: record.discountAmount,
         appointmentAt: record.appointmentAt,
+        source: record.source,
         updatedAt: record.updatedAt,
       },
     }).returning();

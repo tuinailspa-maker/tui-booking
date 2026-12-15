@@ -10,6 +10,30 @@ import { getServiceVariationLinks } from "@/data/squareVariations";
 import { allServices, serviceById, serviceDisplayName, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
 import { normalizeReportServices, type ReportModifier, type ReportServiceLine } from "@/data/reportServices";
 import { BUSINESS_TIME_ZONE } from "@/data/staffSchedule";
+import { sourceFromNotes, type BookingSource } from "@/data/bookingSource";
+
+/** `[FRESHA]` in any booking note, the order note / ticket / reference, or a line-item note marks a Fresha checkout. */
+function checkoutSource(order: SquareOrder | null | undefined, bookings: Array<SyncBooking | null | undefined> = []): BookingSource {
+  return sourceFromNotes(
+    ...bookings.flatMap((booking) => [booking?.seller_note, booking?.customer_note]),
+    order?.note,
+    order?.ticket_name,
+    order?.reference_id,
+    ...(order?.line_items ?? []).map((item) => item.note),
+  );
+}
+
+/** Looks up a Square booking's notes to classify a checkout saved from /admin. Unknown or walk-in ids are Direct. */
+export async function bookingSourceForCheckout(bookingIds: string[], orderId?: string | null): Promise<BookingSource> {
+  const squareIds = bookingIds.filter((id) => id && !id.startsWith(WALK_IN_BOOKING_PREFIX));
+  const [bookings, order] = await Promise.all([
+    Promise.all(squareIds.map(async (id) => {
+      try { return (await squareRequest<{ booking?: SyncBooking }>(`/bookings/${encodeURIComponent(id)}`)).booking ?? null; } catch { return null; }
+    })),
+    orderId ? squareRequest<{ order?: SquareOrder }>(`/orders/${encodeURIComponent(orderId)}`).then((result) => result.order ?? null).catch(() => null) : Promise.resolve(null),
+  ]);
+  return checkoutSource(order, bookings);
+}
 
 export const ADMIN_LOCATION_ID = "R73A64VPAR34X";
 const NO_SERVICE_MARKER = "[TUI_NO_SERVICE]";
@@ -20,7 +44,7 @@ const EARLY_CHECKOUT_WINDOW_MS = 3 * 60 * 60 * 1000;
 const LATE_CHECKOUT_WINDOW_MS = 12 * 60 * 60 * 1000;
 
 export type SyncSegment = { duration_minutes?: number; team_member_id?: string; service_variation_id?: string };
-export type SyncBooking = { id: string; status?: string; start_at?: string; customer_id?: string; seller_note?: string; appointment_segments?: SyncSegment[] };
+export type SyncBooking = { id: string; status?: string; start_at?: string; customer_id?: string; seller_note?: string; customer_note?: string; appointment_segments?: SyncSegment[] };
 export type ServiceSelection = { serviceIds: string[]; addOns: Record<string, ServiceAddOnKey> };
 export type BookingGroup = { key: string; primaryId: string; bookings: SyncBooking[] };
 export type ReconciledCheckout = { bookingId: string; serviceIds: string[][]; addOns: Record<string, ServiceAddOnKey>[]; payment: SquarePaymentSummary };
@@ -38,6 +62,8 @@ type SquareOrder = {
   id: string;
   location_id?: string;
   reference_id?: string;
+  note?: string;
+  ticket_name?: string;
   customer_id?: string;
   state?: string;
   closed_at?: string;
@@ -800,7 +826,14 @@ export async function reconcileSquareCheckouts(
 
     const savedCard = bookingRows.find((row) => row.guestIndex === 0) ?? bookingRows[0];
     const payment = summarizeOrder(match.order, paymentTip(match.order), paymentsByOrder.get(match.order.id) ?? [], savedCard);
+    const source = checkoutSource(match.order, group.bookings);
     if (bookingRows.length > 0 && bookingRows.every((row) => row.squareOrderId === match.order.id)) {
+      if (bookingRows.some((row) => row.source !== source)) {
+        await reportsDb.update(serviceRevenueReports).set({ source, updatedAt: new Date() }).where(and(
+          eq(serviceRevenueReports.userId, REPORT_USER_ID),
+          eq(serviceRevenueReports.bookingId, group.primaryId),
+        ));
+      }
       const selections = group.bookings.map((booking) => resolveBookingSelection(booking, index));
       results.set(group.primaryId, {
         bookingId: group.primaryId,
@@ -863,11 +896,13 @@ export async function reconcileSquareCheckouts(
         squareTipAmount: toAmount(tipShares[guestIndex] ?? 0),
         discountAmount: toAmount(Math.max(0, (allocationWeights[guestIndex] ?? 0) - (subtotalShares[guestIndex] ?? 0))),
         appointmentAt: booking.start_at ? new Date(booking.start_at) : null,
+        source,
         updatedAt: new Date(),
       };
       const current = bookingRows.find((row) => row.guestIndex === guestIndex);
       const unchanged = current
         && current.squareOrderId === record.squareOrderId
+        && current.source === record.source
         && Number(current.serviceSubtotal) === Number(record.serviceSubtotal)
         && Number(current.tipAmount) === Number(record.tipAmount)
         && current.paymentMethod === record.paymentMethod
@@ -949,6 +984,7 @@ export async function reconcileSquareCheckouts(
         squareTipAmount: toAmount(payment.tipCents),
         discountAmount: toAmount(payment.discountCents),
         appointmentAt: null,
+        source: checkoutSource(order),
         updatedAt: new Date(),
       };
       const { id: _id, userId: _userId, bookingId: _bookingId, guestIndex: _guestIndex, ...changes } = record;
@@ -1044,11 +1080,15 @@ export async function reconcileMergedSquareOrder(orderId: string, eventPayment?:
       try { customer = (await squareRequest<{ customer?: SquareCustomer }>(`/customers/${encodeURIComponent(booking.customer_id)}`)).customer ?? null; } catch { customer = null; }
     }
     const name = [customer?.given_name, customer?.family_name].filter(Boolean).join(" ") || (primary ? pickupName : "");
-    return Array.from({ length: appointmentGuestCount }, (_, index) => index === 0
-      ? name
-      : name ? `Guest ${index + 1} with ${name}` : "");
+    return {
+      booking,
+      names: Array.from({ length: appointmentGuestCount }, (_, index) => index === 0
+        ? name
+        : name ? `Guest ${index + 1} with ${name}` : ""),
+    };
   }));
-  const guestNames = namesByAppointment.flat().map((name, index) => name || `Guest ${index + 1}`);
+  const guestNames = namesByAppointment.flatMap((entry) => entry.names).map((name, index) => name || `Guest ${index + 1}`);
+  const source = checkoutSource(order, namesByAppointment.map((entry) => entry.booking));
 
   for (let guestIndex = 0; guestIndex < guestCount; guestIndex += 1) {
     const technicianFromNote = (order.line_items ?? []).find((item) => Number(item.note?.match(/\bGuest\s+(\d+)\b/i)?.[1]) === guestIndex + 1)?.note?.match(/Technician:\s*([^·]+)/i)?.[1]?.trim();
@@ -1072,6 +1112,7 @@ export async function reconcileMergedSquareOrder(orderId: string, eventPayment?:
       squareTipAmount: toAmount(tipShares[guestIndex] ?? 0),
       discountAmount: toAmount(discountShares[guestIndex] ?? 0),
       appointmentAt: null,
+      source,
       updatedAt: new Date(),
     };
     await reportsDb.insert(serviceRevenueReports).values(record).onConflictDoUpdate({
@@ -1092,6 +1133,7 @@ export async function reconcileMergedSquareOrder(orderId: string, eventPayment?:
         squareTipAmount: record.squareTipAmount,
         discountAmount: record.discountAmount,
         appointmentAt: record.appointmentAt,
+        source: record.source,
         updatedAt: record.updatedAt,
       },
     });

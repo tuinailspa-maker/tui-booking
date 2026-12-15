@@ -62,3 +62,10 @@
 .serviceLines { display: grid; min-width: 140px; gap: 6px; }
 .serviceLine { color: #34383e; font-size: 9px; font-weight: 600; }
 .serviceModifier { color: #737983; font-weight: 400; }
+.sourceSummary { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+.sourceTile { display: flex; flex: 1 1 180px; flex-direction: column; gap: 3px; padding: 10px 12px; border: 1px solid #dfe6e1; border-radius: 8px; background: #fff; color: #17191c; text-align: left; cursor: pointer; }
+.sourceTile span { color: #555c65; font-size: 10px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; }
+.sourceTile strong { font-size: 18px; }
+.sourceTile small { color: #737983; font-size: 11px; line-height: 1.45; }
+.sourceTile[aria-pressed="true"] { border-color: #264b35; background: #f6f9f7; box-shadow: inset 0 0 0 1px #264b35; }
+.sourceTile:focus-visible { outline: 2px solid #264b35; outline-offset: 1px; }

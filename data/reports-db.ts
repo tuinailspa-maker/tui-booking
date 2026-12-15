@@ -30,6 +30,7 @@ export const serviceRevenueReports = pgTable("service_revenue_reports", {
   squareTipAmount: numeric("square_tip_amount", { precision: 10, scale: 2 }),
   discountAmount: numeric("discount_amount", { precision: 10, scale: 2 }).notNull().default("0"),
   appointmentAt: timestamp("appointment_at", { withTimezone: true }),
+  source: text("source").notNull().default("direct").$type<"fresha" | "direct">(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (table) => [
