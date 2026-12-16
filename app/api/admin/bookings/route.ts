@@ -10,6 +10,7 @@ import { getSquareAvailableStarts } from "@/data/squareAvailability";
 import { buildWeeklyShiftsForDate, subtractBusyFromShifts, type StaffShiftWindow, type StaffShiftsMap } from "@/data/adminShifts";
 import { getServiceVariationLinks } from "@/data/squareVariations";
 import { sourceFromNotes } from "@/data/bookingSource";
+import { freshaClientFromSellerNote } from "@/data/freshaLoopGuard";
 import { buildGuestSegments, SegmentMappingError, type AppointmentSegment } from "@/data/squareSegments";
 import { extendVariationIndex, groupSquareBookings, loadVariationIndex, segmentVariationIds, reconcileSquareCheckouts, resolveBookingSelection, type ReconciledCheckout } from "@/data/squareCheckoutSync";
 
@@ -394,6 +395,8 @@ export async function GET(request: Request) {
       const fullName = [customer?.given_name, customer?.family_name].filter(Boolean).join(" ");
       const groupMarker = booking.seller_note?.match(/Booking request ([^,]+), guest (\d+)\/(\d+)/);
       const extraGuests = Math.max(0, Number(groupMarker?.[3] ?? 1) - 1);
+      // Fresha syncs use the shared block customer, so the real client lives in the seller note.
+      const freshaClient = freshaClientFromSellerNote(booking.seller_note);
       return {
         id: booking.id,
         groupKey: groupMarker?.[1] ?? booking.id,
@@ -404,8 +407,8 @@ export async function GET(request: Request) {
         queueAt: booking.seller_note?.match(/\[TUI_QUEUE_AT:(\d{4}-\d{2}-\d{2}T[^\]]+)\]/)?.[1] ?? null,
         startAt: booking.start_at ?? "",
         otherDateFrom: booking.seller_note?.match(/\[TUI_OTHER_DATE:(\d{4}-\d{2}-\d{2}T[^\]]+)\]/)?.[1] ?? null,
-        customerName: `${fullName || "Square customer"}${extraGuests ? ` + ${extraGuests} ${extraGuests === 1 ? "guest" : "guests"}` : ""}`,
-        phone: customer?.phone_number ?? "",
+        customerName: `${freshaClient?.name || fullName || "Square customer"}${extraGuests ? ` + ${extraGuests} ${extraGuests === 1 ? "guest" : "guests"}` : ""}`,
+        phone: freshaClient?.phone || customer?.phone_number || "",
         technician: technicians.join(", ") || "Unassigned",
         serviceIds: serviceSelection.serviceIds,
         addOns: serviceSelection.addOns,

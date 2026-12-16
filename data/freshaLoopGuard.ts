@@ -15,6 +15,17 @@ export function buildFreshaSyncMarker(input: {
 
 const cleanNotePart = (value: string | null | undefined, max: number) => value?.replace(/[\r\n|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max) || "";
 
+/** Reads client name, phone, services and minutes from a "Fresha Blocked | Khách: … | Tel: …" seller note. */
+export function freshaClientFromSellerNote(value: string | null | undefined) {
+  const line = value?.split("\n")[0] ?? "";
+  if (!line.startsWith(FRESHA_BLOCKED_LABEL)) return null;
+  const field = (label: string) => {
+    const found = line.match(new RegExp(`\\|\\s*${label}:\\s*([^|]+?)\\s*(?=\\||\\[Fresha Sync\\]|$)`))?.[1]?.trim();
+    return found && found !== "Chưa rõ" ? found : null;
+  };
+  return { name: field("Khách"), phone: field("Tel"), services: field("Dịch vụ"), duration: field("Thời lượng") };
+}
+
 /** Reads the client note back out of a line-1 "[FRESHA] … | Note: …" seller note. */
 export function freshaNoteFromSellerNote(value: string | null | undefined) {
   const note = value?.split("\n")[0].match(/^\[FRESHA\].*\|\s*Note:\s*(.*)$/)?.[1]?.trim();

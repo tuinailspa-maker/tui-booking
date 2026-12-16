@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { SQUARE_API_VERSION, SQUARE_TEAM_MEMBER_IDS } from "@/data/squareConfig";
 import { buildFreshaSellerNote, isFreshaSyncMarker } from "@/data/freshaLoopGuard";
 import { maskContact, maskName, type FreshaCustomer, type FreshaService } from "@/data/freshaBookingDetails";
+import { getServiceVariationLinks, type SquareServiceVariation } from "@/data/squareVariations";
 
 const SQUARE_PRODUCTION_URL = "https://connect.squareup.com/v2";
 const SQUARE_SANDBOX_URL = "https://connect.squareupsandbox.com/v2";
@@ -489,6 +490,75 @@ export async function matchFreshaServiceVariation(serviceName: string | null, te
   return match;
 }
 
+export type FreshaSegmentPlan = { serviceVariationId: string; version: number | null; durationMinutes: number; label: string };
+
+/**
+ * Splits the total Fresha minutes into one segment per service. Missing per-service minutes share
+ * whatever the known services leave; the last segment absorbs rounding so the total always matches.
+ * Returns null when the minutes cannot be laid out sensibly.
+ */
+export function layoutSegmentMinutes(minutes: (number | null)[], totalMinutes: number) {
+  const total = Math.round(totalMinutes);
+  if (!minutes.length || !Number.isFinite(total) || total <= 0) return null;
+  const known = minutes.reduce<number>((sum, value) => sum + (Number.isFinite(value) && value! > 0 ? Math.round(value!) : 0), 0);
+  const missing = minutes.filter((value) => !(Number.isFinite(value) && value! > 0)).length;
+  const remaining = total - known;
+  if (missing && remaining < missing * 5) return null;
+  const share = missing ? Math.floor(remaining / missing) : 0;
+  const laidOut = minutes.map((value) => (Number.isFinite(value) && value! > 0 ? Math.round(value!) : share));
+  laidOut[laidOut.length - 1] += total - laidOut.reduce((sum, value) => sum + value, 0);
+  return laidOut.every((value) => value > 0) ? laidOut : null;
+}
+
+/**
+ * Maps each Fresha service to its real bookable Square variation: first via the shared-menu link
+ * (menuServiceId → SKU/catalog link), then by exact catalog name. Every service must resolve for a
+ * variation the technician can perform; otherwise null so the caller falls back to the hold service.
+ */
+async function planRealServiceSegments(services: FreshaService[], totalMinutes: number, teamMemberId: string): Promise<FreshaSegmentPlan[] | null> {
+  if (!services.length) return null;
+  let links: Map<string, SquareServiceVariation> | null = null;
+  try {
+    links = await getServiceVariationLinks();
+  } catch (error) {
+    logSquare("real_service_links_failed", { error: error instanceof Error ? error.message.slice(0, 300) : String(error) });
+  }
+  const catalog = await bookableVariations();
+  const bookableFor = (variationId: string) => {
+    if (!catalog) return true;
+    const variation = catalog.find((candidate) => candidate.id === variationId);
+    return Boolean(variation) && (!variation!.teamMemberIds?.length || variation!.teamMemberIds.includes(teamMemberId));
+  };
+
+  const resolved: { serviceVariationId: string; version: number | null; minutes: number | null; label: string }[] = [];
+  for (const service of services) {
+    const linked = service.menuServiceId ? links?.get(service.menuServiceId) : undefined;
+    if (linked && bookableFor(linked.variationId)) {
+      resolved.push({
+        serviceVariationId: linked.variationId,
+        version: linked.version,
+        minutes: service.durationMinutes ?? linked.durationMinutes,
+        label: `${linked.serviceName}${linked.variationName ? ` / ${linked.variationName}` : ""}`,
+      });
+      continue;
+    }
+    const byName = await matchFreshaServiceVariation(service.name, teamMemberId);
+    if (byName) {
+      resolved.push({ serviceVariationId: byName.id, version: byName.version, minutes: service.durationMinutes, label: `${byName.itemName}${byName.variationName ? ` / ${byName.variationName}` : ""}` });
+      continue;
+    }
+    logSquare("real_service_unresolved", { serviceName: service.name, menuServiceId: service.menuServiceId ?? null, linkedButNotBookable: Boolean(linked) });
+    return null;
+  }
+
+  const minutes = layoutSegmentMinutes(resolved.map((segment) => segment.minutes), totalMinutes);
+  if (!minutes) {
+    logSquare("real_service_minutes_unlaid", { totalMinutes, perService: resolved.map((segment) => segment.minutes) });
+    return null;
+  }
+  return resolved.map((segment, index) => ({ serviceVariationId: segment.serviceVariationId, version: segment.version, durationMinutes: minutes[index], label: segment.label }));
+}
+
 export async function createFreshaSquareBooking(input: {
   eventKey: string;
   eventType: "BOOKING_CREATED" | "BOOKING_RESCHEDULED";
@@ -556,8 +626,6 @@ export async function createFreshaSquareBooking(input: {
   // the wrong client. Name and phone live in the seller note instead.
   const resolvedCustomer: { customerId: string; source: FreshaCustomerSource } = { customerId: blockCustomerId, source: "fresha_block_customer" };
   const pricedServices = services.filter((service) => Number.isFinite(service.priceCents));
-  // Always a Blocked Time on the Fresha Hold variation: staff create the real appointment, pick the
-  // final services and Check Out on Square POS themselves, so Fresha services are never auto-mapped.
   const sellerNote = buildFreshaSellerNote({
     eventType: input.eventType,
     bookingReference: input.bookingReference,
@@ -582,20 +650,25 @@ export async function createFreshaSquareBooking(input: {
     }
     return block;
   };
-  const createBooking = async (customerId: string, serviceVariationId: string, knownVersion: number | null, attempt: "enriched" | "fallback", variationSource?: string) => {
-    const resolved = Number.isInteger(knownVersion) && knownVersion! > 0
-      ? { version: knownVersion, source: (variationSource ?? "provided") as string }
-      : await resolveServiceVariationVersion(serviceVariationId, attempt === "fallback");
+  const createBooking = async (customerId: string, plan: FreshaSegmentPlan[], attempt: "enriched" | "fallback", variationSource?: string) => {
+    const segments = await Promise.all(plan.map(async (segment) => {
+      const resolved = Number.isInteger(segment.version) && segment.version! > 0
+        ? { version: segment.version, source: (variationSource ?? "provided") as string }
+        : await resolveServiceVariationVersion(segment.serviceVariationId, attempt === "fallback");
+      return { segment, resolved };
+    }));
+    const serviceVariationId = plan.map((segment) => segment.serviceVariationId).join(",");
+    const resolved = { version: segments[0]?.resolved.version ?? null, source: segments.map((entry) => entry.resolved.source).join(",") };
     const booking: BookingPayload = {
       location_id: locationId,
       customer_id: customerId,
       start_at: startAtUtc,
-      appointment_segments: [{
-        duration_minutes: Math.round(input.durationMinutes),
-        service_variation_id: serviceVariationId,
-        service_variation_version: resolved.version,
+      appointment_segments: segments.map(({ segment, resolved: version }) => ({
+        duration_minutes: segment.durationMinutes,
+        service_variation_id: segment.serviceVariationId,
+        service_variation_version: version.version,
         team_member_id: teamMemberId,
-      }],
+      })),
     };
     const invalid = invalidBookingFields(booking);
     const diagnostics = {
@@ -636,12 +709,25 @@ export async function createFreshaSquareBooking(input: {
   let customerSource: FreshaCustomerSource = resolvedCustomer.source;
   let serviceVariationId = blockServiceVariationId;
   let result: { booking?: { id?: string } };
+  const realPlan = await planRealServiceSegments(services, input.durationMinutes, teamMemberId);
+  let serviceMatched = Boolean(realPlan);
+  const holdPlan = (block: { id: string | null; version: number | null }): FreshaSegmentPlan[] => [
+    { serviceVariationId: block.id!, version: block.version, durationMinutes: Math.round(input.durationMinutes), label: "Fresha Hold" },
+  ];
   try {
-    const block = await resolveBlock(false);
-    serviceVariationId = block.id!;
-    result = await createBooking(customerId, serviceVariationId, block.version, "enriched", `block_${block.source}`);
+    if (realPlan) {
+      serviceVariationId = realPlan.map((segment) => segment.serviceVariationId).join(",");
+      logSquare("real_service_plan", { eventKey: input.eventKey.slice(0, 48), segments: realPlan.map((segment) => ({ label: segment.label, minutes: segment.durationMinutes, id: maskId(segment.serviceVariationId) })) });
+      result = await createBooking(customerId, realPlan, "enriched", "real_service");
+    } else {
+      // Only when a service is missing from the Square catalog (or not bookable for this column) do we
+      // fall back to the hold variation, so the slot is still blocked.
+      const block = await resolveBlock(false);
+      serviceVariationId = block.id!;
+      result = await createBooking(customerId, holdPlan(block), "enriched", `block_${block.source}`);
+    }
   } catch (error) {
-    const usedEnrichment = customerId !== blockCustomerId;
+    const usedEnrichment = customerId !== blockCustomerId || Boolean(realPlan);
     const retryable = error instanceof FreshaSquareError && (error.status === 400 || error.status === 404 || error.status === 409 || error.status === 422);
     // Without enrichment, a 400 can still come from a cached service_variation_version; retry once with a fresh catalog version.
     const staleVersionSuspected = error instanceof FreshaSquareError && error.status === 400;
@@ -659,7 +745,8 @@ export async function createFreshaSquareBooking(input: {
     customerSource = "fallback_error";
     const block = await resolveBlock(true);
     serviceVariationId = block.id!;
-    result = await createBooking(customerId, serviceVariationId, block.version, "fallback", `block_${block.source}`);
+    serviceMatched = false;
+    result = await createBooking(customerId, holdPlan(block), "fallback", `block_${block.source}`);
   }
   logSquare("create_block_succeeded", {
     eventKey: input.eventKey.slice(0, 48),
@@ -670,7 +757,7 @@ export async function createFreshaSquareBooking(input: {
     customerId: maskId(customerId),
     customerSource,
     serviceVariationId: maskId(serviceVariationId),
-    serviceMatched: false,
+    serviceMatched,
   });
   if (!result.booking?.id) logSquare("create_block_missing_id", { eventKey: input.eventKey.slice(0, 48) });
   return {
@@ -746,14 +833,26 @@ export async function rescheduleFreshaSquareBooking(input: {
     }
   }
 
-  const segment = existing.appointment_segments?.[0];
-  if (!segment?.service_variation_id || !Number.isInteger(existing.version)) {
+  const existingSegments = existing.appointment_segments ?? [];
+  if (!existingSegments.length || existingSegments.some((segment) => !segment.service_variation_id) || !Number.isInteger(existing.version)) {
     log("rejected", { error: "Existing block has no service variation or version." });
     return { updated: false, reason: "rejected", bookingId: existing.id };
   }
-  const version = Number.isInteger(segment.service_variation_version) && segment.service_variation_version! > 0
-    ? segment.service_variation_version!
-    : (await resolveServiceVariationVersion(segment.service_variation_id, true)).version;
+  // Multi-service bookings keep each real service segment; the new total length is re-laid across them.
+  const minutes = layoutSegmentMinutes(existingSegments.map((segment) => segment.duration_minutes ?? null), input.durationMinutes)
+    ?? (existingSegments.length === 1 ? [Math.round(input.durationMinutes)] : null);
+  if (!minutes) {
+    log("rejected", { error: "New duration cannot be split across the existing service segments." });
+    return { updated: false, reason: "rejected", bookingId: existing.id };
+  }
+  const updatedSegments = await Promise.all(existingSegments.map(async (segment, index) => ({
+    duration_minutes: minutes[index],
+    service_variation_id: segment.service_variation_id!,
+    service_variation_version: Number.isInteger(segment.service_variation_version) && segment.service_variation_version! > 0
+      ? segment.service_variation_version!
+      : (await resolveServiceVariationVersion(segment.service_variation_id!, true)).version,
+    team_member_id: segment.team_member_id || teamMemberId,
+  })));
   const startAtUtc = new Date(startMs).toISOString();
   try {
     const response = await squareRequest<{ booking?: SquareBooking }>(`/bookings/${encodeURIComponent(existing.id)}`, {
@@ -763,12 +862,7 @@ export async function rescheduleFreshaSquareBooking(input: {
         booking: {
           version: existing.version,
           start_at: startAtUtc,
-          appointment_segments: [{
-            duration_minutes: Math.round(input.durationMinutes),
-            service_variation_id: segment.service_variation_id,
-            service_variation_version: version,
-            team_member_id: teamMemberId,
-          }],
+          appointment_segments: updatedSegments,
           ...(existing.seller_note ? { seller_note: existing.seller_note } : {}),
         },
       }),
