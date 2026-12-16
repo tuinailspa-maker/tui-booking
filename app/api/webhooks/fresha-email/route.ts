@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { knownTechnician, parseFreshaEmail, resolveSpaTimeZone } from "@/data/freshaEmailParser";
+import { freshaGuestNumber, freshaGuestReference, knownTechnician, parseFreshaEmail, resolveSpaTimeZone } from "@/data/freshaEmailParser";
 import { maskContact, maskName } from "@/data/freshaBookingDetails";
+import { squareShiftTechnician } from "@/data/freshaShift";
 import { decodeEncodedWords, decodeMimeEmail, looksLikeMime } from "@/data/freshaMime";
 import { containsFreshaSyncMarker, freshaNoteFromSellerNote } from "@/data/freshaLoopGuard";
 import { cancelFreshaSquareBooking, createFreshaSquareBooking, freshaHoldTechnician, FreshaSquareError, rescheduleFreshaSquareBooking } from "@/data/freshaSquare";
@@ -9,6 +10,7 @@ import {
   fillFreshaCancelledSlot,
   getFreshaEventStatus,
   getLatestFreshaBooking,
+  getLatestFreshaGuestBookings,
   markFreshaEventFailed,
   markFreshaEventProcessed,
   updateFreshaEventCustomer,
@@ -212,14 +214,23 @@ export async function POST(request: Request) {
       .filter((value): value is string => Boolean(value));
     const reference = referenceDate(email.sentAt, new Date());
     const parsed = parseFreshaEmail(email, timeZone, reference.now, { excludedPhones: salonPhones });
+    // One Fresha account booking for two people sends one email per guest under the same reference;
+    // each guest gets its own "<ref>-G<n>" so dedupe, reschedule and cancel never touch the other guest.
+    const freshaReference = parsed.bookingReference;
+    const guestNumber = freshaGuestNumber(email.subject, email.text || email.html);
+    const guestLabel = guestNumber && freshaReference ? `Guest ${guestNumber}` : null;
+    parsed.bookingReference = freshaGuestReference(freshaReference, guestLabel ? guestNumber : null);
     // A technician the email names exactly is kept; anything else lands on the shared waiting column for the manager to assign.
     const holdTechnician = freshaHoldTechnician();
     const emailTechnician = parsed.appointment.technician;
     const matchedTechnician = knownTechnician(emailTechnician);
     const assignedTechnician = matchedTechnician ?? holdTechnician;
     const technicianAssignment = matchedTechnician ? "email" : "hold";
-    parsed.appointment.technician = assignedTechnician;
-    parsed.oldAppointment.technician = knownTechnician(parsed.oldAppointment.technician) ?? assignedTechnician;
+    // Each slot is mapped by its own start time so a Jenny reschedule can move between the morning and afternoon columns.
+    parsed.appointment.technician = squareShiftTechnician(assignedTechnician, parsed.appointment.startAt) ?? assignedTechnician;
+    const oldFreshaTechnician = knownTechnician(parsed.oldAppointment.technician) ?? assignedTechnician;
+    parsed.oldAppointment.technician = squareShiftTechnician(oldFreshaTechnician, parsed.oldAppointment.startAt) ?? oldFreshaTechnician;
+    const shiftMapped = parsed.appointment.technician !== assignedTechnician;
     const normalizedEmail = `${email.subject}\n${email.text || email.html || email.raw}`.replace(/\s+/g, " ").trim().toLowerCase();
     const contentHash = createHash("sha256").update(normalizedEmail).digest("hex");
     // "v2" lets emails that the previous parser silently skipped (and marked processed) be resent; Square-side checks prevent duplicate blocks.
@@ -229,11 +240,14 @@ export async function POST(request: Request) {
       eventKey,
       eventType: parsed.eventType,
       bookingReference: parsed.bookingReference,
+      freshaReference,
+      guestLabel,
       appointment: parsed.appointment,
       oldAppointment: parsed.oldAppointment,
       holdTechnician,
       emailTechnician,
       technicianAssignment,
+      shiftMapped,
       timeZone,
       referenceDate: { source: reference.source, at: reference.now.toISOString() },
       diagnostics: parsed.diagnostics,
@@ -295,6 +309,31 @@ export async function POST(request: Request) {
       if (parsed.eventType === "BOOKING_RESCHEDULED") {
         target.technician ??= previousFromEmail.technician ?? latestSnapshot.technician;
         target.durationMinutes ??= previousFromEmail.durationMinutes ?? latestSnapshot.durationMinutes;
+      }
+      if (parsed.eventType === "BOOKING_CANCELLED" && !guestLabel && !latest && parsed.bookingReference) {
+        // A cancellation that names no guest releases every guest block of that Fresha booking.
+        const guests = (await getLatestFreshaGuestBookings(parsed.bookingReference)).filter((guest) => guest.event_type !== "BOOKING_CANCELLED");
+        if (guests.length) {
+          let cancelledCount = 0;
+          let releasedId: string | null = null;
+          for (const guest of guests) {
+            const slot: AppointmentSnapshot = { technician: guest.technician, startAt: iso(guest.start_at), durationMinutes: guest.duration_minutes };
+            const cancellation = await cancelFreshaSquareBooking({
+              eventKey,
+              bookingReference: guest.booking_reference,
+              squareBookingId: guest.square_booking_id,
+              technician: slot.technician,
+              startAt: slot.startAt,
+              durationMinutes: slot.durationMinutes,
+            });
+            cancelledCount += cancellation.cancelledCount ?? 0;
+            releasedId ??= cancellation.bookingId ?? guest.square_booking_id;
+            await fillFreshaCancelledSlot(eventKey, slot);
+          }
+          await markFreshaEventProcessed(eventKey, releasedId);
+          logEvent("fresha_group_cancellation_applied", { eventKey, bookingReference: parsed.bookingReference, guests: guests.map((guest) => guest.booking_reference), cancelledCount });
+          return Response.json({ ok: true, processed: true, cancelled: cancelledCount > 0, cancelledCount, guests: guests.length });
+        }
       }
       if (latest) logEvent("previous_sync_found", { eventKey, latest: latestSnapshot, latestEventType: latest.event_type, squareBookingId: latest.square_booking_id });
       if (parsed.eventType !== "BOOKING_CANCELLED" && !usable(target)) {
@@ -417,6 +456,7 @@ export async function POST(request: Request) {
         customer,
         services,
         notes,
+        guestLabel,
       });
       await markFreshaEventProcessed(eventKey, squareResult.bookingId, squareResult.created
         ? { squareCustomerId: squareResult.squareCustomerId, squareCustomerSource: squareResult.squareCustomerSource, sellerNote: squareResult.sellerNote }

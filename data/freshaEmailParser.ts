@@ -46,6 +46,24 @@ export type ParsedFreshaEvent = {
   detailsDiagnostics: FreshaDetailsDiagnostics;
 };
 
+/**
+ * Fresha sends one email per guest when a client books for several people ("Guest 1", "Guest 2").
+ * Returns that guest number only when the email names exactly one, so a combined summary is never split.
+ */
+export function freshaGuestNumber(...parts: (string | null | undefined)[]) {
+  const text = parts.filter(Boolean).join("\n").replace(/<[^>]+>/g, " ");
+  const numbers = new Set<number>();
+  for (const match of text.matchAll(/\b(?:guest|invit[ée]e?|kh[áa]ch)\s*#?\s*(\d{1,2})\b(?!\s*(?:guests|invit|kh[áa]ch|people|personnes))/gi)) {
+    const value = Number(match[1]);
+    if (value >= 1 && value <= 20) numbers.add(value);
+  }
+  return numbers.size === 1 ? [...numbers][0] : null;
+}
+
+export function freshaGuestReference(reference: string | null, guest: number | null) {
+  return reference && guest ? `${reference}-G${guest}` : reference;
+}
+
 type Language = "en" | "fr";
 type CalendarDate = {
   year: number;

@@ -66,8 +66,10 @@ export function buildFreshaSellerNote(input: {
   priceCents?: number | null;
   currency?: string | null;
   durationMinutes?: number | null;
+  guestLabel?: string | null;
 }) {
-  const name = cleanNotePart(input.customerName, 60) || "Chưa rõ";
+  const baseName = cleanNotePart(input.customerName, 60) || "Chưa rõ";
+  const name = input.guestLabel ? `${baseName} (${cleanNotePart(input.guestLabel, 12)})` : baseName;
   const phone = cleanNotePart(input.customerPhone, 25) || "Chưa rõ";
   const services = input.serviceNames.map((service) => cleanNotePart(service, 80)).filter(Boolean).join(", ").slice(0, 200) || "Chưa rõ";
   const price = formatNotePrice(input.priceCents, input.currency);
@@ -83,7 +85,10 @@ export function isFreshaSyncMarker(value: unknown, bookingReference?: string | n
     const expected = bookingReference.trim().toLowerCase();
     const marked = value.match(/\bref=([A-Z0-9_-]{1,40})\b/i)?.[1]
       ?? value.match(/\[Fresha Sync\][^\n]{0,100}[·|:]\s*([A-Z0-9-]{5,40})\b/i)?.[1];
-    return !marked || marked.toLowerCase() === expected;
+    if (!marked) return true;
+    const actual = marked.toLowerCase();
+    // A reference without a guest suffix (e.g. a whole-booking cancellation) owns every "-G<n>" guest block.
+    return actual === expected || (!/-g\d{1,2}$/.test(expected) && new RegExp(`^${expected.replace(/[^a-z0-9_-]/g, "")}-g\\d{1,2}$`).test(actual));
   }
   if (eventKey) {
     const expected = eventKey.replace(/[^A-Z0-9:_-]/gi, "").slice(0, 48).toLowerCase();
