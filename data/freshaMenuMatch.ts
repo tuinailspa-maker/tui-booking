@@ -1,6 +1,37 @@
 import type { FreshaService } from "@/data/freshaBookingDetails";
-import { allServices, type ServiceLeaf } from "@/data/serviceTree";
+import { allServices, serviceTree, type ServiceLeaf, type ServiceNode } from "@/data/serviceTree";
 import { SQUARE_SERVICE_MAP } from "@/data/squareServiceMap";
+
+function menuWords(value: string) {
+  return new Set(normalizeMenuText(value).trim().split(" ").filter((word) => word.length > 1));
+}
+
+function leafMinutes(node: ServiceNode): number[] {
+  return node.type === "service" ? [node.durationMinutes] : node.children.flatMap(leafMinutes);
+}
+
+/**
+ * Fresha Partner emails can name only a service group ("Nail Enhancement : Acrylic / Builder Gel / Gel X").
+ * Without an .ics the slot is held for the group's longest menu service, so it is never under-blocked.
+ */
+export function serviceGroupDurationMinutes(group: string): number | null {
+  const groupWords = menuWords(group);
+  if (!groupWords.size) return null;
+  let best: { score: number; minutes: number } | null = null;
+  const visit = (nodes: ServiceNode[]) => {
+    for (const node of nodes) {
+      if (node.type !== "branch") continue;
+      const branchWords = menuWords(node.nameEn);
+      const shared = [...branchWords].filter((word) => groupWords.has(word)).length;
+      const score = shared / new Set([...branchWords, ...groupWords]).size;
+      const minutes = Math.max(...leafMinutes(node));
+      if (score >= 0.6 && Number.isFinite(minutes) && (!best || score > best.score)) best = { score, minutes };
+      visit(node.children);
+    }
+  };
+  visit(serviceTree);
+  return best ? (best as { minutes: number }).minutes : null;
+}
 
 /**
  * Square, Fresha and book.tuinailspa.ca share one menu, so a Fresha service line can be resolved to
