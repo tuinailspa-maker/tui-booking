@@ -1,4 +1,5 @@
 import { extractFreshaBookingDetails, type FreshaCustomer, type FreshaDetailsDiagnostics, type FreshaService } from "@/data/freshaBookingDetails";
+import { resolveMenuServices, type MenuMatchDiagnostics } from "@/data/freshaMenuMatch";
 
 export type FreshaEventType = "BOOKING_CREATED" | "BOOKING_RESCHEDULED" | "BOOKING_CANCELLED";
 
@@ -25,6 +26,7 @@ export type FreshaParseDiagnostics = {
   servicesDuration: { services: number; withDuration: number; totalMinutes: number; used: boolean } | null;
   technicianSource: "context" | "mention" | "none";
   sectionMode: "labels" | "from_to" | "sequence" | "single";
+  menuMatch: MenuMatchDiagnostics;
   missing: string[];
 };
 
@@ -704,12 +706,15 @@ export function parseFreshaEmail(
   const firstTechnician = pickTechnician(body, null).technician;
   // Customer names keep their accents (e.g. "Hằng"), so details come from the un-normalized body.
   const senderEmail = input.from?.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
-  const details = extractFreshaBookingDetails(stripGreetings(stripForwardedHeaders(tidy(rawBody)).text).text, {
+  const detailsBody = stripGreetings(stripForwardedHeaders(tidy(rawBody)).text).text;
+  const details = extractFreshaBookingDetails(detailsBody, {
     subject: tidy(input.subject ?? ""),
     technicians: configuredTechnicians(),
     excludedEmails: [...(options.excludedEmails ?? []), ...(senderEmail ? [senderEmail] : [])],
     excludedPhones: options.excludedPhones,
   });
+  const menu = resolveMenuServices(details.services, detailsBody);
+  details.services = menu.services;
 
   const diagnostics: FreshaParseDiagnostics = {
     bodySource,
@@ -728,6 +733,7 @@ export function parseFreshaEmail(
     weekdayDate: null,
     servicesDuration: null,
     sectionMode: "single",
+    menuMatch: menu.diagnostics,
     missing: [],
   };
   const validServiceDurations = details.services
