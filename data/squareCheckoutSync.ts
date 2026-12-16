@@ -348,7 +348,20 @@ export async function fetchDayBookings(date: string): Promise<SyncBooking[]> {
   });
 }
 
+/** Square rejects a missing, invalid or empty range ("end_time must be after begin_time"), e.g. a future day capped at now. */
+function isSearchableWindow(startAt: Date, endAt: Date, label: string): boolean {
+  const start = startAt?.getTime();
+  const end = endAt?.getTime();
+  if (Number.isFinite(start) && Number.isFinite(end) && end > start) return true;
+  console.warn(`[v0] Skipping Square ${label} search: invalid time window`, {
+    begin: Number.isFinite(start) ? startAt.toISOString() : String(startAt),
+    end: Number.isFinite(end) ? endAt.toISOString() : String(endAt),
+  });
+  return false;
+}
+
 async function searchCompletedOrders(startAt: Date, endAt: Date): Promise<SquareOrder[]> {
+  if (!isSearchableWindow(startAt, endAt, "orders")) return [];
   const orders: SquareOrder[] = [];
   let cursor: string | undefined;
   do {
@@ -388,6 +401,7 @@ const AMOUNT_MATCH_LATE_MS = 6 * 60 * 60 * 1000;
 
 /** Completed Square payments (v2/payments) in a time window, including Square POS and Appointments checkouts. */
 async function listCompletedPayments(startAt: Date, endAt: Date): Promise<SquarePaymentRecord[]> {
+  if (!isSearchableWindow(startAt, endAt, "payments")) return [];
   const payments: SquarePaymentRecord[] = [];
   let cursor: string | undefined;
   do {
