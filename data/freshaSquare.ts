@@ -320,7 +320,12 @@ async function bookableVariations(fresh = false): Promise<CatalogVariation[] | n
         cursor?: string;
       }>("/catalog/search-catalog-items", {
         method: "POST",
-        body: JSON.stringify({ product_types: ["APPOINTMENTS_SERVICE"], limit: 100, ...(cursor ? { cursor } : {}) }),
+        body: JSON.stringify({
+          product_types: ["APPOINTMENTS_SERVICE"],
+          limit: 100,
+          ...(process.env.SQUARE_LOCATION_ID?.trim() ? { enabled_location_ids: [process.env.SQUARE_LOCATION_ID.trim()] } : {}),
+          ...(cursor ? { cursor } : {}),
+        }),
       });
       for (const item of data.items ?? []) {
         for (const variation of item.item_data?.variations ?? []) {
@@ -497,20 +502,49 @@ export function invalidBookingFields(booking: BookingPayload) {
   return problems;
 }
 
-/** Exact (accent/case-insensitive) match of a Fresha service name to a bookable Square variation this technician can perform. */
+/**
+ * "Nail Enhancement : Acrylic / Builder-Gel / GelX" and "nail enhancement acrylic builder gel gel x"
+ * compare equal: accents, case, dashes, slashes, colons and extra spaces are ignored.
+ */
+export function serviceNameKeys(value: string) {
+  const spaced = normalizeTechnicianName(value);
+  return { spaced, compact: spaced.replace(/ /g, "") };
+}
+
+function sameServiceName(a: string, b: string) {
+  if (!a.trim() || !b.trim()) return false;
+  const left = serviceNameKeys(a);
+  const right = serviceNameKeys(b);
+  return left.spaced === right.spaced || left.compact === right.compact;
+}
+
+/**
+ * Picks among several matches for one name: a variation explicitly assigned to this technician wins
+ * over an unrestricted one; a "Regular" variation breaks remaining ties. Otherwise ambiguous → null.
+ */
+function pickVariationForTechnician(allowed: CatalogVariation[], teamMemberId: string) {
+  if (allowed.length <= 1) return allowed[0] ?? null;
+  const assigned = allowed.filter((variation) => variation.teamMemberIds?.includes(teamMemberId));
+  const pool = assigned.length ? assigned : allowed;
+  if (pool.length === 1) return pool[0];
+  return pool.find((variation) => /^regular$/i.test(variation.variationName.trim())) ?? null;
+}
+
+/** Normalized match of a Fresha service (or service group) name to a bookable Square variation at SQUARE_LOCATION_ID that this technician can perform. */
 export async function matchFreshaServiceVariation(serviceName: string | null, teamMemberId: string) {
   if (!serviceName) return null;
   const variations = await bookableVariations();
   if (!variations) return null;
-  const wanted = normalizeTechnicianName(serviceName);
-  const byFullName = variations.filter((variation) => normalizeTechnicianName(`${variation.itemName} ${variation.variationName}`) === wanted);
-  const byItem = variations.filter((variation) => normalizeTechnicianName(variation.itemName) === wanted);
-  const byVariation = variations.filter((variation) => normalizeTechnicianName(variation.variationName) === wanted);
+  const byFullName = variations.filter((variation) => sameServiceName(`${variation.itemName} ${variation.variationName}`, serviceName));
+  const byItem = variations.filter((variation) => sameServiceName(variation.itemName, serviceName));
+  const byVariation = variations.filter((variation) => sameServiceName(variation.variationName, serviceName));
   const candidates = byFullName.length ? byFullName : byItem.length ? byItem : byVariation;
   const allowed = candidates.filter((variation) => !variation.teamMemberIds?.length || variation.teamMemberIds.includes(teamMemberId));
-  const match = allowed.length === 1 ? allowed[0] : allowed.length > 1 ? allowed.find((variation) => /^regular$/i.test(variation.variationName)) ?? null : null;
+  const match = pickVariationForTechnician(allowed, teamMemberId);
   logSquare(match ? "service_variation_matched" : "service_variation_unmatched", {
     serviceName,
+    normalized: serviceNameKeys(serviceName).spaced,
+    matchedBy: byFullName.length ? "item_and_variation" : byItem.length ? "item" : byVariation.length ? "variation" : "none",
     candidates: candidates.length,
     allowedForTechnician: allowed.length,
     serviceVariationId: maskId(match?.id),
@@ -743,10 +777,17 @@ export async function createFreshaSquareBooking(input: {
   let customerSource: FreshaCustomerSource = resolvedCustomer.source;
   let serviceVariationId = blockServiceVariationId;
   let result: { booking?: { id?: string } };
-  // A parent group alone ("Nail Enhancement : ...") has no single Square variation: hold the exact .ics minutes.
+  // A parent group ("Nail Enhancement : ...") is booked as a real service only when the Square catalog has
+  // a matching item this technician can perform; otherwise the hold keeps the exact .ics minutes.
   const groupOnly = services.some((service) => service.groupOnly);
-  if (groupOnly) logSquare("real_service_group_only_hold", { eventKey: input.eventKey.slice(0, 48), groups: services.map((service) => service.name), durationMinutes: input.durationMinutes });
-  const realPlan = groupOnly ? null : await planRealServiceSegments(services, input.durationMinutes, teamMemberId);
+  const realPlan = await planRealServiceSegments(services, input.durationMinutes, teamMemberId);
+  if (groupOnly) {
+    logSquare(realPlan ? "real_service_group_matched" : "real_service_group_only_hold", {
+      eventKey: input.eventKey.slice(0, 48),
+      groups: services.map((service) => service.name),
+      durationMinutes: input.durationMinutes,
+    });
+  }
   let serviceMatched = Boolean(realPlan);
   const holdPlan = (block: { id: string | null; version: number | null }): FreshaSegmentPlan[] => [
     { serviceVariationId: block.id!, version: block.version, durationMinutes: Math.round(input.durationMinutes), label: "Fresha Hold" },
