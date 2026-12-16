@@ -360,6 +360,26 @@ function isSearchableWindow(startAt: Date, endAt: Date, label: string): boolean 
   return false;
 }
 
+const SEARCH_CLOCK_SKEW_MS = 60_000;
+
+/**
+ * Orders and payments share one UTC window. Reversed bounds are swapped; the end is capped at now
+ * (Square has nothing paid in the future), so a window that starts after now (e.g. a later Toronto day)
+ * collapses to begin = end and returns null without querying Square.
+ */
+export function normalizeSearchWindow(from: Date, to: Date, now = Date.now()): { startAt: Date; endAt: Date } | null {
+  let start = from?.getTime();
+  let end = to?.getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end)) {
+    console.warn("[v0] Skipping Square checkout search: missing time window", { begin: String(from), end: String(to) });
+    return null;
+  }
+  if (start > end) [start, end] = [end, start];
+  end = Math.min(end, now + SEARCH_CLOCK_SKEW_MS);
+  if (start >= end) return null;
+  return { startAt: new Date(start), endAt: new Date(end) };
+}
+
 async function searchCompletedOrders(startAt: Date, endAt: Date): Promise<SquareOrder[]> {
   if (!isSearchableWindow(startAt, endAt, "orders")) return [];
   const orders: SquareOrder[] = [];
@@ -753,8 +773,10 @@ export async function reconcileSquareCheckouts(
 ): Promise<Map<string, ReconciledCheckout>> {
   const results = new Map<string, ReconciledCheckout>();
   if (groups.length === 0 && !options.walkInWindow) return results;
-  const searchTo = new Date(Math.min(ordersTo.getTime(), Date.now() + 60_000));
-  const [searchedOrders, listedPayments] = await Promise.all([searchCompletedOrders(ordersFrom, searchTo), listCompletedPayments(ordersFrom, searchTo)]);
+  const window = normalizeSearchWindow(ordersFrom, ordersTo);
+  const [searchedOrders, listedPayments] = window
+    ? await Promise.all([searchCompletedOrders(window.startAt, window.endAt), listCompletedPayments(window.startAt, window.endAt)])
+    : [[], []];
   const paymentsById = new Map(listedPayments.map((payment) => [payment.id, payment]));
   if (options.eventPayment?.status === "COMPLETED" && options.eventPayment.order_id) {
     paymentsById.set(options.eventPayment.id, options.eventPayment);
@@ -1058,7 +1080,8 @@ export async function reconcileMergedSquareOrder(orderId: string, eventPayment?:
   const order = result.order;
   if (!order || order.id !== orderId || order.state === "CANCELED" || (order.location_id && order.location_id !== (process.env.SQUARE_LOCATION_ID || ADMIN_LOCATION_ID))) return false;
   const createdAt = new Date(order.created_at ?? order.updated_at ?? Date.now());
-  const paymentRecords = await listCompletedPayments(new Date(createdAt.getTime() - 24 * 60 * 60 * 1000), new Date(Date.now() + 60_000));
+  const paymentWindow = normalizeSearchWindow(new Date(createdAt.getTime() - 24 * 60 * 60 * 1000), new Date());
+  const paymentRecords = paymentWindow ? await listCompletedPayments(paymentWindow.startAt, paymentWindow.endAt) : [];
   const matchingPayments = new Map(paymentRecords.filter((payment) => payment.order_id === orderId).map((payment) => [payment.id, payment]));
   if (eventPayment?.order_id === orderId && eventPayment.status === "COMPLETED") matchingPayments.set(eventPayment.id, eventPayment);
   const payments = [...matchingPayments.values()];
