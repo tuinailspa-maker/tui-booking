@@ -128,6 +128,7 @@ function toFreshaService(match: MenuMatch, fromEmail?: FreshaService): FreshaSer
     priceCents: fromEmail?.priceCents ?? Math.round((service.priceCad + (withAddOn?.priceCad ?? 0)) * 100),
     currency: fromEmail?.currency ?? "CAD",
     menuServiceId: service.id,
+    category: fromEmail?.category ?? null,
   };
 }
 
@@ -138,7 +139,9 @@ function toFreshaService(match: MenuMatch, fromEmail?: FreshaService): FreshaSer
 export function resolveMenuServices(extracted: FreshaService[], bodyText: string) {
   const diagnostics: MenuMatchDiagnostics = { extracted: extracted.length, matchedExtracted: 0, scannedBody: 0, unmatched: [] };
   const resolved = extracted.map((service) => {
-    const match = matchMenuService(service.name);
+    // "Category + Service" is the exact Square name ("Nail Enhancement : … / Gel X / Overlay / Shellac");
+    // the service part alone ("Overlay / Shellac") is often shared by several menu entries.
+    const match = (service.category ? matchMenuService(`${service.category} ${service.name}`) : null) ?? matchMenuService(service.name);
     if (!match) {
       diagnostics.unmatched.push(service.name);
       return service;

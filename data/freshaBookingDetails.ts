@@ -13,6 +13,8 @@ export type FreshaService = {
   currency: string | null;
   /** Shared-menu service id when the line matched the Square / book.tuinailspa.ca menu. */
   menuServiceId?: string;
+  /** Fresha's category prefix from "<Category> • <Service>" lines, e.g. "Nail Enhancement : Acrylic / Builder Gel / Gel X". */
+  category?: string | null;
 };
 
 export type FreshaDetailsDiagnostics = {
@@ -139,8 +141,12 @@ function serviceNameFrom(line: string, technicians: string[]) {
   for (const technician of technicians) {
     value = value.replace(new RegExp(`(^|[^\\p{L}\\p{N}])${technician.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[^\\p{L}\\p{N}])`, "giu"), "$1 ");
   }
-  value = value.replace(/[·•|]+/g, " ").replace(/\(\s*\)/g, " ").replace(/\s+[-–—,]\s*(?=[-–—,]|$)/g, " ");
-  return cleanName(value.replace(/\s+/g, " "));
+  const clean = (part: string) =>
+    cleanName(part.replace(/[·|]+/g, " ").replace(/\(\s*\)/g, " ").replace(/\s+[-–—,]\s*(?=[-–—,]|$)/g, " ").replace(/\s+/g, " "));
+  // Real Fresha emails write "<Category> • <Service>"; the part after the bullet is the menu service.
+  const parts = value.split(/\s*•\s*/).map(clean).filter((part) => (part.match(/\p{L}/gu)?.length ?? 0) >= 3);
+  if (parts.length >= 2) return { name: parts.at(-1)!, category: parts.slice(0, -1).join(" • ") };
+  return { name: clean(value.replace(/•+/g, " ")), category: null };
 }
 
 function validServiceName(value: string) {
@@ -170,8 +176,8 @@ function extractServices(lines: string[], technicians: string[]) {
       continue;
     }
     serviceLines += 1;
-    let name = serviceNameFrom(line, technicians);
-    if (!validServiceName(name)) name = "";
+    let { name, category } = serviceNameFrom(line, technicians);
+    if (!validServiceName(name)) [name, category] = ["", null];
     if (!name) {
       const last = services.at(-1);
       // A price or duration on its own line belongs to the service right above it.
@@ -184,7 +190,7 @@ function extractServices(lines: string[], technicians: string[]) {
       const above = lines[index - 1];
       if (above && lineDuration(above) === null && !linePrice(above)) {
         const candidate = serviceNameFrom(above, technicians);
-        if (validServiceName(candidate)) name = candidate;
+        if (validServiceName(candidate.name)) ({ name, category } = candidate);
       }
     }
     if (!name) {
@@ -196,7 +202,7 @@ function extractServices(lines: string[], technicians: string[]) {
       last.durationMinutes ??= durationMinutes;
       if (last.priceCents === null && price) [last.priceCents, last.currency] = [price.priceCents, price.currency];
     } else {
-      services.push({ name, durationMinutes, priceCents: price?.priceCents ?? null, currency: price?.currency ?? null });
+      services.push({ name, durationMinutes, priceCents: price?.priceCents ?? null, currency: price?.currency ?? null, category });
     }
     previousHadTokens = true;
   }

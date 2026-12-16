@@ -67,6 +67,17 @@ function decodeTransfer(body: string, encoding: string | undefined, charset: str
   return body;
 }
 
+/**
+ * Forwarders (Cloudflare Email Workers, some Gmail exports) sometimes pass a quoted-printable body as
+ * plain text: "=3D", "=C3=A9", soft line breaks "=\n". Decode it only when those markers are present.
+ */
+export function decodeLooseQuotedPrintable(value: string) {
+  const softBreaks = (value.match(/=\r?\n/g) ?? []).length;
+  const escapes = (value.match(/=[0-9A-F]{2}/g) ?? []).length;
+  if (softBreaks < 2 && !(escapes >= 3 && /=(?:3D|20|C2|C3|E2)/.test(value))) return value;
+  return bytesToString(quotedPrintableBytes(value), "utf-8");
+}
+
 export function decodeEncodedWords(value: string) {
   return value
     .replace(/\?=\s+=\?/g, "?==?")
@@ -89,8 +100,11 @@ function walk(part: MimePart, found: { text: string[]; html: string[]; types: st
     const boundary = headerParam(contentType, "boundary");
     if (!boundary) return;
     const escaped = boundary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const sections = part.body.split(new RegExp(`\\r?\\n?--${escaped}(?:--)?[ \\t]*\\r?\\n?`));
-    for (const section of sections) {
+    // chunks[0] is the preamble ("This is a multi-part message…"); a chunk starting with "--" is the epilogue.
+    const chunks = part.body.split(new RegExp(`(?:^|\\r?\\n)--${escaped}`));
+    for (const chunk of chunks.slice(1)) {
+      if (chunk.startsWith("--")) break;
+      const section = chunk.replace(/^[ \t]*\r?\n/, "");
       if (!section.trim()) continue;
       walk(splitHeaders(section), found, depth + 1);
     }
