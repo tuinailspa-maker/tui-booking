@@ -11,6 +11,8 @@ export type FreshaService = {
   durationMinutes: number | null;
   priceCents: number | null;
   currency: string | null;
+  /** Shared-menu service id when the line matched the Square / book.tuinailspa.ca menu. */
+  menuServiceId?: string;
 };
 
 export type FreshaDetailsDiagnostics = {
