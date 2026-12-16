@@ -23,7 +23,7 @@ export function freshaClientFromSellerNote(value: string | null | undefined) {
     const found = line.match(new RegExp(`\\|\\s*${label}:\\s*([^|]+?)\\s*(?=\\||\\[Fresha Sync\\]|$)`))?.[1]?.trim();
     return found && found !== "Chưa rõ" ? found : null;
   };
-  return { name: field("Khách"), phone: field("Tel"), services: field("Dịch vụ"), duration: field("Thời lượng") };
+  return { name: field("Khách"), phone: field("Tel"), services: field("Dịch vụ"), price: field("Giá"), duration: field("Thời lượng") };
 }
 
 /** Reads the client note back out of a line-1 "[FRESHA] … | Note: …" seller note. */

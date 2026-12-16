@@ -40,7 +40,7 @@ const NAME_STOP_WORDS = new Set([
 ]);
 
 const SERVICE_REJECT = /^(?:services?|prestations?|appointment|booking|rendez-vous|r[ée]servation|date|time|heure|duration|dur[ée]e|staff|with|avec|client|customer|ref(?:erence)?|location|address|adresse|notes?|total|subtotal|sous-total|taxes?|tps|tvq|gst|qst|hst|tip|pourboire|deposit|d[ée]p[ôo]t|balance|solde|paid|pay[ée]|amount|montant|price|prix|view|manage|g[ée]rer)\b/i;
-const TOTAL_LINE = /\b(?:total|subtotal|sous-total|taxes?|tps|tvq|gst|qst|hst|tip|pourboire|deposit|d[ée]p[ôo]t|balance|solde|amount due|montant d[ûu]|paid|pay[ée]|discount|rabais|remise)\b/i;
+const TOTAL_LINE = /\b(?:total|subtotal|sous-total|tax(?:es)?|taxe|tps|tvq|gst|qst|hst|tip|pourboire|deposit|d[ée]p[ôo]t|balance|solde|amount due|montant d[ûu]|paid|pay[ée]|discount|rabais|remise)\b/i;
 const WEEKDAY = /\b(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun|monday|tuesday|wednesday|thursday|friday|saturday|sunday|lun|mar|mer|jeu|ven|sam|dim|lundi|mardi|mercredi|jeudi|vendredi|samedi|dimanche)\b\.?/i;
 const MONTH_WORD = /\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december|janv|janvier|f[ée]vr?|f[ée]vrier|mars|avr|avril|mai|juin|juil|juillet|ao[ûu]t|septembre|octobre|novembre|d[ée]cembre)\b\.?/i;
 
@@ -159,12 +159,64 @@ function validServiceName(value: string) {
   return true;
 }
 
-function extractServices(lines: string[], technicians: string[]) {
+const DASH_ONLY = /^[-–—]$/;
+// Fresha's variant line: "<duration> - <service>", e.g. "1 hour - New set /Shellac" or "45 mins - Overlay / Shellac".
+const VARIANT_LINE = new RegExp(`^(?<prefix>.*?)\\s*(?<duration>${DURATION.source})\\s*[-–—]\\s+(?<service>.+)$`, "i");
+
+function durationOnly(line: string) {
+  return lineDuration(line) !== null && !linePrice(line) && line.replace(new RegExp(DURATION.source, "gi"), "").replace(/[-–—\s]/g, "") === "";
+}
+
+/** Gmail forwards often split "1 hour - Service" into "1 hour" / "-" / "Service"; put them back on one line. */
+function mergeSplitVariantLines(lines: string[]) {
+  const merged: string[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (durationOnly(line)) {
+      let next = index + 1;
+      if (DASH_ONLY.test(lines[next] ?? "")) next += 1;
+      const name = lines[next];
+      if (name && lineDuration(name) === null && !TOTAL_LINE.test(name) && (name.match(/\p{L}/gu)?.length ?? 0) >= 3) {
+        merged.push(`${line.replace(/[-–—\s]+$/, "")} - ${name}`);
+        index = next;
+        continue;
+      }
+    }
+    merged.push(line);
+  }
+  return merged;
+}
+
+function plausibleCategory(line: string | undefined, technicians: string[], customerName: string | null) {
+  if (!line || lineDuration(line) !== null || linePrice(line) || TOTAL_LINE.test(line)) return null;
+  const value = serviceNameFrom(line, technicians);
+  const category = cleanName([value.category, value.name].filter(Boolean).join(" • "));
+  if (!validServiceName(category) || /@|\d{3}[\s.-]?\d{4}/.test(category)) return null;
+  if (customerName && category.toLowerCase() === customerName.toLowerCase()) return null;
+  // Menu categories carry separators ("Nail Enhancement : Acrylic / Builder Gel") or are short ("Manicure").
+  return /[:/&]/.test(category) || category.split(" ").length <= 4 ? category : null;
+}
+
+function extractServices(rawLines: string[], technicians: string[], customerName: string | null = null) {
+  const lines = mergeSplitVariantLines(rawLines);
   const services: FreshaService[] = [];
   let serviceLines = 0;
   let previousHadTokens = false;
   for (let index = 0; index < lines.length && services.length < 10; index += 1) {
     const line = lines[index];
+    const variant = TOTAL_LINE.test(line) ? null : VARIANT_LINE.exec(line)?.groups;
+    if (variant) {
+      const durationMinutes = lineDuration(variant.duration);
+      const price = linePrice(variant.service);
+      const { name } = serviceNameFrom(variant.service, technicians);
+      if (durationMinutes !== null && validServiceName(name)) {
+        serviceLines += 1;
+        const category = plausibleCategory(variant.prefix.trim() || lines[index - 1], technicians, customerName);
+        services.push({ name, durationMinutes, priceCents: price?.priceCents ?? null, currency: price?.currency ?? null, category });
+        previousHadTokens = true;
+        continue;
+      }
+    }
     const durationMinutes = lineDuration(line);
     const price = linePrice(line);
     if (durationMinutes === null && price === null) {
@@ -319,7 +371,7 @@ export function extractFreshaBookingDetails(
   });
 
   const hidden = HIDDEN_CONTACT.test(text) || (masked && !email && !phone);
-  const { services, serviceLines } = extractServices(lines, technicians);
+  const { services, serviceLines } = extractServices(lines, technicians, nameResult.name);
   return {
     customer: { name: nameResult.name, phone, email, hidden },
     services,
