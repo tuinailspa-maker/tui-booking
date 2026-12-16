@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { knownTechnician, parseFreshaEmail, resolveSpaTimeZone } from "@/data/freshaEmailParser";
 import { maskContact, maskName } from "@/data/freshaBookingDetails";
+import { squareShiftTechnician } from "@/data/freshaShift";
 import { decodeEncodedWords, decodeMimeEmail, looksLikeMime } from "@/data/freshaMime";
 import { containsFreshaSyncMarker, freshaNoteFromSellerNote } from "@/data/freshaLoopGuard";
 import { cancelFreshaSquareBooking, createFreshaSquareBooking, freshaHoldTechnician, FreshaSquareError, rescheduleFreshaSquareBooking } from "@/data/freshaSquare";
@@ -218,8 +219,11 @@ export async function POST(request: Request) {
     const matchedTechnician = knownTechnician(emailTechnician);
     const assignedTechnician = matchedTechnician ?? holdTechnician;
     const technicianAssignment = matchedTechnician ? "email" : "hold";
-    parsed.appointment.technician = assignedTechnician;
-    parsed.oldAppointment.technician = knownTechnician(parsed.oldAppointment.technician) ?? assignedTechnician;
+    // Each slot is mapped by its own start time so a Jenny reschedule can move between the morning and afternoon columns.
+    parsed.appointment.technician = squareShiftTechnician(assignedTechnician, parsed.appointment.startAt) ?? assignedTechnician;
+    const oldFreshaTechnician = knownTechnician(parsed.oldAppointment.technician) ?? assignedTechnician;
+    parsed.oldAppointment.technician = squareShiftTechnician(oldFreshaTechnician, parsed.oldAppointment.startAt) ?? oldFreshaTechnician;
+    const shiftMapped = parsed.appointment.technician !== assignedTechnician;
     const normalizedEmail = `${email.subject}\n${email.text || email.html || email.raw}`.replace(/\s+/g, " ").trim().toLowerCase();
     const contentHash = createHash("sha256").update(normalizedEmail).digest("hex");
     // "v2" lets emails that the previous parser silently skipped (and marked processed) be resent; Square-side checks prevent duplicate blocks.
@@ -234,6 +238,7 @@ export async function POST(request: Request) {
       holdTechnician,
       emailTechnician,
       technicianAssignment,
+      shiftMapped,
       timeZone,
       referenceDate: { source: reference.source, at: reference.now.toISOString() },
       diagnostics: parsed.diagnostics,

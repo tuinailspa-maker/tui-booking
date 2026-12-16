@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { SQUARE_API_VERSION, SQUARE_TEAM_MEMBER_IDS } from "@/data/squareConfig";
+import { isJennyShiftColumn, JENNY_SHIFT_COLUMNS } from "@/data/freshaShift";
 import { buildFreshaSellerNote, isFreshaSyncMarker } from "@/data/freshaLoopGuard";
 import { maskContact, maskName, type FreshaCustomer, type FreshaService } from "@/data/freshaBookingDetails";
 import { getServiceVariationLinks, type SquareServiceVariation } from "@/data/squareVariations";
@@ -895,7 +896,14 @@ export async function rescheduleFreshaSquareBooking(input: {
   }
 
   // Keep whichever technician the manager already dragged the hold onto; only time and length move.
-  const teamMemberId = existing.appointment_segments?.[0]?.team_member_id || await squareTeamMemberId(input.technician);
+  const existingTeamMemberId = existing.appointment_segments?.[0]?.team_member_id ?? null;
+  // A Jenny booking moving between morning and afternoon follows the Jenny / Option 2 column split;
+  // otherwise keep whichever technician the manager already dragged the hold onto.
+  const shiftTeamMemberIds = new Set(JENNY_SHIFT_COLUMNS.map((name) => SQUARE_TEAM_MEMBER_IDS[name]));
+  const followShift = isJennyShiftColumn(input.technician) && (!existingTeamMemberId || shiftTeamMemberIds.has(existingTeamMemberId));
+  const teamMemberId = followShift
+    ? await squareTeamMemberId(input.technician)
+    : existingTeamMemberId || await squareTeamMemberId(input.technician);
   const { bookings, startMs, endMs } = await findBookings({ teamMemberId, startAt: input.startAt, durationMinutes: input.durationMinutes });
   for (const booking of bookings) {
     if (!booking.id || booking.id === existing.id || (booking.status && INACTIVE.has(booking.status))) continue;
@@ -929,7 +937,7 @@ export async function rescheduleFreshaSquareBooking(input: {
     service_variation_version: Number.isInteger(segment.service_variation_version) && segment.service_variation_version! > 0
       ? segment.service_variation_version!
       : (await resolveServiceVariationVersion(segment.service_variation_id!, true)).version,
-    team_member_id: segment.team_member_id || teamMemberId,
+    team_member_id: followShift ? teamMemberId : segment.team_member_id || teamMemberId,
   })));
   const startAtUtc = new Date(startMs).toISOString();
   try {
