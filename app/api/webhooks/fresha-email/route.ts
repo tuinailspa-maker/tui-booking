@@ -23,6 +23,8 @@ type EmailPayload = {
   text: string;
   html: string;
   raw: string;
+  /** text/calendar (.ics) part decoded from the MIME email, when Fresha attached an invite. */
+  calendar?: string;
   sentAt: string;
   format: "form" | "json" | "mime" | "html" | "text";
   mimeParts: string[];
@@ -139,6 +141,7 @@ function withDecodedMime(payload: EmailPayload): EmailPayload {
     subject: subject || decoded.subject,
     text: rawIsBody || !payload.text ? decoded.text : payload.text,
     html: rawIsBody || !payload.html ? decoded.html : payload.html,
+    calendar: payload.calendar || decoded.calendar,
     mimeParts: decoded.parts,
   };
 }
