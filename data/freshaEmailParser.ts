@@ -1,5 +1,5 @@
 import { extractFreshaBookingDetails, extractFreshaServiceGroup, type FreshaCustomer, type FreshaDetailsDiagnostics, type FreshaService } from "@/data/freshaBookingDetails";
-import { resolveMenuServices, type MenuMatchDiagnostics } from "@/data/freshaMenuMatch";
+import { resolveMenuServices, serviceGroupDurationMinutes, type MenuMatchDiagnostics } from "@/data/freshaMenuMatch";
 import { decodeLooseQuotedPrintable } from "@/data/freshaMime";
 import { extractInlineCalendar, parseFreshaCalendar } from "@/data/freshaIcs";
 
@@ -22,7 +22,7 @@ export type FreshaParseDiagnostics = {
   timeCandidates: number;
   slotsWithTime: number;
   yearInferred: boolean;
-  durationSource: "range" | "explicit" | "inherited" | "services" | "default" | "ics" | "none";
+  durationSource: "range" | "explicit" | "inherited" | "services" | "group" | "default" | "ics" | "none";
   /** Fresha calendar invite (.ics); its DTSTART/DTEND override times scraped from the body. */
   calendar: { found: boolean; startAt: string | null; durationMinutes: number | null; cancelled: boolean; usedForDetails: boolean };
   relativeDate: "today" | "tomorrow" | null;
@@ -820,8 +820,10 @@ export function parseFreshaEmail(
         diagnostics.durationSource = "services";
       } else if (eventType === "BOOKING_CREATED") {
         // Reschedules keep the stored duration (handled by the route); only new bookings fall back to a default.
-        appointment.durationMinutes = defaultDurationMinutes();
-        diagnostics.durationSource = "default";
+        const group = details.services.find((service) => service.groupOnly);
+        const groupMinutes = group ? serviceGroupDurationMinutes(group.name) : null;
+        appointment.durationMinutes = groupMinutes ?? defaultDurationMinutes();
+        diagnostics.durationSource = groupMinutes ? "group" : "default";
       }
     }
     if (diagnostics.servicesDuration) diagnostics.servicesDuration.used = diagnostics.durationSource === "services";
