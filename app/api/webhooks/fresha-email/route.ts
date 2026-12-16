@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { parseFreshaEmail, resolveSpaTimeZone } from "@/data/freshaEmailParser";
+import { knownTechnician, parseFreshaEmail, resolveSpaTimeZone } from "@/data/freshaEmailParser";
 import { maskContact, maskName } from "@/data/freshaBookingDetails";
 import { decodeEncodedWords, decodeMimeEmail, looksLikeMime } from "@/data/freshaMime";
 import { containsFreshaSyncMarker, freshaNoteFromSellerNote } from "@/data/freshaLoopGuard";
@@ -212,11 +212,14 @@ export async function POST(request: Request) {
       .filter((value): value is string => Boolean(value));
     const reference = referenceDate(email.sentAt, new Date());
     const parsed = parseFreshaEmail(email, timeZone, reference.now, { excludedPhones: salonPhones });
-    // Every hold lands on the shared waiting column; the manager assigns the real technician on Square POS.
+    // A technician the email names exactly is kept; anything else lands on the shared waiting column for the manager to assign.
     const holdTechnician = freshaHoldTechnician();
     const emailTechnician = parsed.appointment.technician;
-    parsed.appointment.technician = holdTechnician;
-    parsed.oldAppointment.technician = holdTechnician;
+    const matchedTechnician = knownTechnician(emailTechnician);
+    const assignedTechnician = matchedTechnician ?? holdTechnician;
+    const technicianAssignment = matchedTechnician ? "email" : "hold";
+    parsed.appointment.technician = assignedTechnician;
+    parsed.oldAppointment.technician = knownTechnician(parsed.oldAppointment.technician) ?? assignedTechnician;
     const normalizedEmail = `${email.subject}\n${email.text || email.html || email.raw}`.replace(/\s+/g, " ").trim().toLowerCase();
     const contentHash = createHash("sha256").update(normalizedEmail).digest("hex");
     // "v2" lets emails that the previous parser silently skipped (and marked processed) be resent; Square-side checks prevent duplicate blocks.
@@ -230,6 +233,7 @@ export async function POST(request: Request) {
       oldAppointment: parsed.oldAppointment,
       holdTechnician,
       emailTechnician,
+      technicianAssignment,
       timeZone,
       referenceDate: { source: reference.source, at: reference.now.toISOString() },
       diagnostics: parsed.diagnostics,
