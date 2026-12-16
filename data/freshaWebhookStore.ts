@@ -108,6 +108,18 @@ export async function getLatestFreshaBooking(bookingReference: string): Promise<
   return (result.rows[0] as LatestFreshaBooking | undefined) ?? null;
 }
 
+/** Latest processed row for each "<reference>-G<n>" guest of a multi-guest Fresha booking. */
+export async function getLatestFreshaGuestBookings(bookingReference: string): Promise<(LatestFreshaBooking & { booking_reference: string })[]> {
+  const result = await reportsDb.execute(sql`
+    SELECT DISTINCT ON (booking_reference) booking_reference, event_type, square_booking_id, technician, start_at, duration_minutes,
+           customer_name, customer_phone, customer_email, services, seller_note
+    FROM fresha_email_webhook_events
+    WHERE booking_reference ~* ${`^${bookingReference.replace(/[^A-Za-z0-9_-]/g, "")}-G[0-9]{1,2}$`} AND status = 'processed'
+    ORDER BY booking_reference, received_at DESC, updated_at DESC
+  `);
+  return result.rows as (LatestFreshaBooking & { booking_reference: string })[];
+}
+
 export async function markFreshaEventProcessed(
   eventKey: string,
   squareBookingId: string | null,

@@ -262,28 +262,48 @@ export async function resolveFreshaSquareCustomer(input: { customer: FreshaCusto
     return { customerId: fallbackCustomerId, source };
   }
   try {
+    type FoundCustomer = { id?: string; given_name?: string; family_name?: string; version?: number };
     const search = async (filter: Record<string, unknown>) => {
-      const data = await squareRequest<{ customers?: { id?: string }[] }>("/customers/search", {
+      const data = await squareRequest<{ customers?: FoundCustomer[] }>("/customers/search", {
         method: "POST",
         body: JSON.stringify({ limit: 1, query: { filter } }),
       });
-      return data.customers?.find((entry) => entry.id)?.id ?? null;
+      return data.customers?.find((entry) => entry.id) ?? null;
+    };
+    const [givenName, ...rest] = (customer.name ?? "").split(" ").filter(Boolean);
+    const familyName = rest.join(" ");
+    // Keeps the Square profile on the client's current Fresha name; the shared block customer is never renamed.
+    const syncName = async (found: FoundCustomer) => {
+      const current = `${found.given_name ?? ""} ${found.family_name ?? ""}`.replace(/\s+/g, " ").trim();
+      const wanted = `${givenName ?? ""} ${familyName}`.trim();
+      const blocked = (value: string) => /fresha\s*blocked/i.test(value);
+      if (!givenName || found.id === fallbackCustomerId || blocked(wanted) || blocked(current) || current.toLowerCase() === wanted.toLowerCase()) return;
+      try {
+        await squareRequest(`/customers/${encodeURIComponent(found.id!)}`, {
+          method: "PUT",
+          body: JSON.stringify({ given_name: givenName, family_name: familyName, ...(Number.isInteger(found.version) ? { version: found.version } : {}) }),
+        });
+        logSquare("customer_name_updated", { ...masked, customerId: maskId(found.id!) });
+      } catch (error) {
+        logSquare("customer_name_update_failed", { ...masked, customerId: maskId(found.id!), error: error instanceof Error ? error.message.slice(0, 200) : String(error) });
+      }
     };
     if (customer.email) {
-      const id = await search({ email_address: { exact: customer.email } });
-      if (id) {
-        logSquare("customer_found", { ...masked, by: "email", customerId: maskId(id) });
-        return { customerId: id, source: "square_existing_email" };
+      const found = await search({ email_address: { exact: customer.email } });
+      if (found?.id) {
+        logSquare("customer_found", { ...masked, by: "email", customerId: maskId(found.id) });
+        await syncName(found);
+        return { customerId: found.id, source: "square_existing_email" };
       }
     }
     if (customer.phone) {
-      const id = await search({ phone_number: { exact: customer.phone } });
-      if (id) {
-        logSquare("customer_found", { ...masked, by: "phone", customerId: maskId(id) });
-        return { customerId: id, source: "square_existing_phone" };
+      const found = await search({ phone_number: { exact: customer.phone } });
+      if (found?.id) {
+        logSquare("customer_found", { ...masked, by: "phone", customerId: maskId(found.id) });
+        await syncName(found);
+        return { customerId: found.id, source: "square_existing_phone" };
       }
     }
-    const [givenName, ...rest] = (customer.name ?? "").split(" ").filter(Boolean);
     const created = await squareRequest<{ customer?: { id?: string } }>("/customers", {
       method: "POST",
       body: JSON.stringify({
@@ -635,6 +655,7 @@ export async function createFreshaSquareBooking(input: {
   customer?: FreshaCustomer;
   services?: FreshaService[];
   notes?: string | null;
+  guestLabel?: string | null;
 }) {
   const locationId = process.env.SQUARE_LOCATION_ID?.trim();
   const blockCustomerId = process.env.SQUARE_FRESHA_BLOCK_CUSTOMER_ID?.trim();
@@ -705,6 +726,7 @@ export async function createFreshaSquareBooking(input: {
     priceCents: pricedServices.length ? pricedServices.reduce((sum, service) => sum + service.priceCents!, 0) : null,
     currency: pricedServices[0]?.currency ?? null,
     durationMinutes: input.durationMinutes,
+    guestLabel: input.guestLabel,
   });
 
   const startAtUtc = new Date(startMs).toISOString();
