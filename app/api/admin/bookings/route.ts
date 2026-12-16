@@ -417,6 +417,7 @@ export async function GET(request: Request) {
         customerNote: booking.customer_note ?? "",
         source: sourceFromNotes(booking.seller_note, booking.customer_note),
         durationMinutes: segments.reduce((sum, segment) => sum + (segment.duration_minutes ?? 0), 0),
+        fresha: freshaClient ? { services: freshaClient.services, price: freshaClient.price, duration: freshaClient.duration } : null,
       };
     });
     const groupedBookings = new Map<string, typeof individualBookings>();
