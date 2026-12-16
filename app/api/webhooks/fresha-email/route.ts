@@ -3,7 +3,7 @@ import { parseFreshaEmail, resolveSpaTimeZone } from "@/data/freshaEmailParser";
 import { maskContact, maskName } from "@/data/freshaBookingDetails";
 import { decodeEncodedWords, decodeMimeEmail, looksLikeMime } from "@/data/freshaMime";
 import { containsFreshaSyncMarker, freshaNoteFromSellerNote } from "@/data/freshaLoopGuard";
-import { cancelFreshaSquareBooking, createFreshaSquareBooking, FreshaSquareError, rescheduleFreshaSquareBooking } from "@/data/freshaSquare";
+import { cancelFreshaSquareBooking, createFreshaSquareBooking, freshaHoldTechnician, FreshaSquareError, rescheduleFreshaSquareBooking } from "@/data/freshaSquare";
 import {
   claimFreshaEvent,
   fillFreshaCancelledSlot,
@@ -209,6 +209,11 @@ export async function POST(request: Request) {
       .filter((value): value is string => Boolean(value));
     const reference = referenceDate(email.sentAt, new Date());
     const parsed = parseFreshaEmail(email, timeZone, reference.now, { excludedPhones: salonPhones });
+    // Every hold lands on the shared waiting column; the manager assigns the real technician on Square POS.
+    const holdTechnician = freshaHoldTechnician();
+    const emailTechnician = parsed.appointment.technician;
+    parsed.appointment.technician = holdTechnician;
+    parsed.oldAppointment.technician = holdTechnician;
     const normalizedEmail = `${email.subject}\n${email.text || email.html || email.raw}`.replace(/\s+/g, " ").trim().toLowerCase();
     const contentHash = createHash("sha256").update(normalizedEmail).digest("hex");
     // "v2" lets emails that the previous parser silently skipped (and marked processed) be resent; Square-side checks prevent duplicate blocks.
@@ -220,6 +225,8 @@ export async function POST(request: Request) {
       bookingReference: parsed.bookingReference,
       appointment: parsed.appointment,
       oldAppointment: parsed.oldAppointment,
+      holdTechnician,
+      emailTechnician,
       timeZone,
       referenceDate: { source: reference.source, at: reference.now.toISOString() },
       diagnostics: parsed.diagnostics,
