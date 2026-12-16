@@ -15,15 +15,28 @@ export function buildFreshaSyncMarker(input: {
 
 const cleanNotePart = (value: string | null | undefined, max: number) => value?.replace(/[\r\n|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max) || "";
 
-/** Reads client name, phone, services and minutes from a "Fresha Blocked | Khách: … | Tel: …" seller note. */
+/**
+ * Reads client name, phone, services, price and minutes from line 1 of a Fresha seller note. Accepts the current
+ * "[Fresha Sync] Khách: … | SĐT: … | Ref: …" layout and the older "Fresha Blocked | Khách: … | Tel: …" one.
+ */
 export function freshaClientFromSellerNote(value: string | null | undefined) {
   const line = value?.split("\n")[0] ?? "";
-  if (!line.startsWith(FRESHA_BLOCKED_LABEL)) return null;
-  const field = (label: string) => {
-    const found = line.match(new RegExp(`\\|\\s*${label}:\\s*([^|]+?)\\s*(?=\\||\\[Fresha Sync\\]|$)`))?.[1]?.trim();
-    return found && found !== "Chưa rõ" ? found : null;
+  if (!line.startsWith(FRESHA_BLOCKED_LABEL) && !line.startsWith(FRESHA_SYNC_MARKER)) return null;
+  const field = (...labels: string[]) => {
+    for (const label of labels) {
+      const found = line.match(new RegExp(`(?:\\||\\[Fresha Sync\\])\\s*${label}:\\s*([^|]+?)\\s*(?=\\||\\[Fresha Sync\\]|$)`))?.[1]?.trim();
+      if (found) return found !== "Chưa rõ" ? found : null;
+    }
+    return null;
   };
-  return { name: field("Khách"), phone: field("Tel"), services: field("Dịch vụ"), price: field("Giá"), duration: field("Thời lượng") };
+  return {
+    name: field("Khách"),
+    phone: field("SĐT", "Tel"),
+    services: field("Dịch vụ"),
+    price: field("Giá"),
+    duration: field("Thời lượng"),
+    reference: field("Ref"),
+  };
 }
 
 /** Reads the client note back out of a line-1 "[FRESHA] … | Note: …" seller note. */
@@ -40,7 +53,7 @@ function formatNotePrice(priceCents: number | null | undefined, currency: string
 
 /**
  * Line 1 is what staff read on the Square Blocked Time:
- *   Fresha Blocked | Khách: {name} | Tel: {phone} | Dịch vụ: {services} | Giá: {price} | Thời lượng: {minutes}p [Fresha Sync]
+ *   [Fresha Sync] Khách: {name} | SĐT: {phone} | Dịch vụ: {services} | Giá: {price} | Thời lượng: {minutes}p | Ref: {bookingId}
  * Line 2 is the machine marker (ref=/event_id=) that dedupe, cancellation and the loop guards match on.
  */
 export function buildFreshaSellerNote(input: {
@@ -59,7 +72,8 @@ export function buildFreshaSellerNote(input: {
   const services = input.serviceNames.map((service) => cleanNotePart(service, 80)).filter(Boolean).join(", ").slice(0, 200) || "Chưa rõ";
   const price = formatNotePrice(input.priceCents, input.currency);
   const minutes = Number.isFinite(input.durationMinutes) && input.durationMinutes! > 0 ? `${Math.round(input.durationMinutes!)}p` : "Chưa rõ";
-  const summary = `${FRESHA_BLOCKED_LABEL} | Khách: ${name} | Tel: ${phone} | Dịch vụ: ${services} | Giá: ${price} | Thời lượng: ${minutes} ${FRESHA_SYNC_MARKER}`;
+  const reference = cleanNotePart(input.bookingReference, 40) || "Chưa rõ";
+  const summary = `${FRESHA_SYNC_MARKER} Khách: ${name} | SĐT: ${phone} | Dịch vụ: ${services} | Giá: ${price} | Thời lượng: ${minutes} | Ref: ${reference}`;
   return `${summary}\n${buildFreshaSyncMarker(input)}`.slice(0, 1000);
 }
 

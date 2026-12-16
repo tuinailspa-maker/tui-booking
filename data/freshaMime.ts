@@ -4,6 +4,8 @@ export type DecodedEmail = {
   date: string;
   text: string;
   html: string;
+  /** First text/calendar (.ics) part, including attachments. */
+  calendar: string;
   decoded: boolean;
   parts: string[];
 };
@@ -91,7 +93,7 @@ export function decodeEncodedWords(value: string) {
     });
 }
 
-function walk(part: MimePart, found: { text: string[]; html: string[]; types: string[] }, depth = 0) {
+function walk(part: MimePart, found: { text: string[]; html: string[]; calendar: string[]; types: string[] }, depth = 0) {
   if (depth > 6) return;
   const contentType = part.headers["content-type"] ?? "text/plain";
   const mediaType = contentType.split(";")[0].trim().toLowerCase();
@@ -114,7 +116,13 @@ function walk(part: MimePart, found: { text: string[]; html: string[]; types: st
     walk(splitHeaders(decodeTransfer(part.body, part.headers["content-transfer-encoding"], null)), found, depth + 1);
     return;
   }
-  if (/attachment/i.test(part.headers["content-disposition"] ?? "")) return;
+  const disposition = part.headers["content-disposition"] ?? "";
+  const fileName = headerParam(disposition, "filename") ?? headerParam(contentType, "name") ?? "";
+  if (mediaType === "text/calendar" || mediaType === "application/ics" || /\.ics$/i.test(fileName)) {
+    found.calendar.push(decodeTransfer(part.body, part.headers["content-transfer-encoding"], headerParam(contentType, "charset")));
+    return;
+  }
+  if (/attachment/i.test(disposition)) return;
   const decoded = decodeTransfer(part.body, part.headers["content-transfer-encoding"], headerParam(contentType, "charset"));
   if (mediaType === "text/html") found.html.push(decoded);
   else if (mediaType === "text/plain") found.text.push(decoded);
@@ -122,7 +130,7 @@ function walk(part: MimePart, found: { text: string[]; html: string[]; types: st
 
 export function decodeMimeEmail(raw: string): DecodedEmail {
   const root = splitHeaders(raw.replace(/^\uFEFF/, ""));
-  const found = { text: [] as string[], html: [] as string[], types: [] as string[] };
+  const found = { text: [] as string[], html: [] as string[], calendar: [] as string[], types: [] as string[] };
   walk(root, found);
   return {
     from: decodeEncodedWords(root.headers.from ?? ""),
@@ -130,7 +138,8 @@ export function decodeMimeEmail(raw: string): DecodedEmail {
     date: (root.headers.date ?? "").trim(),
     text: found.text.join("\n").trim(),
     html: found.html.join("\n").trim(),
-    decoded: found.text.length > 0 || found.html.length > 0,
+    calendar: found.calendar.find((part) => /BEGIN:VEVENT/i.test(part))?.trim() ?? "",
+    decoded: found.text.length > 0 || found.html.length > 0 || found.calendar.length > 0,
     parts: found.types,
   };
 }

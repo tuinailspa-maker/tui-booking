@@ -1,6 +1,7 @@
 import { extractFreshaBookingDetails, type FreshaCustomer, type FreshaDetailsDiagnostics, type FreshaService } from "@/data/freshaBookingDetails";
 import { resolveMenuServices, type MenuMatchDiagnostics } from "@/data/freshaMenuMatch";
 import { decodeLooseQuotedPrintable } from "@/data/freshaMime";
+import { extractInlineCalendar, parseFreshaCalendar } from "@/data/freshaIcs";
 
 export type FreshaEventType = "BOOKING_CREATED" | "BOOKING_RESCHEDULED" | "BOOKING_CANCELLED";
 
@@ -21,7 +22,9 @@ export type FreshaParseDiagnostics = {
   timeCandidates: number;
   slotsWithTime: number;
   yearInferred: boolean;
-  durationSource: "range" | "explicit" | "inherited" | "services" | "default" | "none";
+  durationSource: "range" | "explicit" | "inherited" | "services" | "default" | "ics" | "none";
+  /** Fresha calendar invite (.ics); its DTSTART/DTEND override times scraped from the body. */
+  calendar: { found: boolean; startAt: string | null; durationMinutes: number | null; cancelled: boolean; usedForDetails: boolean };
   relativeDate: "today" | "tomorrow" | null;
   weekdayDate: { weekday: string; offsetDays: number; rolledForwardWeek: boolean } | null;
   servicesDuration: { services: number; withDuration: number; totalMinutes: number; used: boolean } | null;
@@ -685,7 +688,7 @@ function extractReference(text: string) {
 }
 
 export function parseFreshaEmail(
-  input: { subject?: string; text?: string; html?: string; raw?: string; from?: string },
+  input: { subject?: string; text?: string; html?: string; raw?: string; from?: string; calendar?: string },
   timeZone: string,
   now: Date = new Date(),
   options: { excludedEmails?: string[]; excludedPhones?: string[] } = {},
@@ -708,7 +711,9 @@ export function parseFreshaEmail(
   const body = greeted.text;
   const combined = `${subject}\n${body}`;
   const language = detectLanguage(combined);
-  const { type: eventType, source: eventTypeSource } = eventTypeFor(subject, body);
+  const detectedEvent = eventTypeFor(subject, body);
+  let eventType = detectedEvent.type;
+  const eventTypeSource = detectedEvent.source;
   const reference = extractReference(combined);
   const { slots, dates, times } = buildSlots(body, language, timeZone, now);
   const slotsWithTime = slots.filter((slot) => slot.start);
@@ -716,13 +721,26 @@ export function parseFreshaEmail(
   // Customer names keep their accents (e.g. "Hằng"), so details come from the un-normalized body.
   const senderEmail = input.from?.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
   const detailsBody = stripGreetings(stripForwardedHeaders(tidy(rawBody)).text).text;
-  const details = extractFreshaBookingDetails(detailsBody, {
+  const detailsOptions = {
     subject: tidy(input.subject ?? ""),
     technicians: configuredTechnicians(),
     excludedEmails: [...(options.excludedEmails ?? []), ...(senderEmail ? [senderEmail] : [])],
     excludedPhones: options.excludedPhones,
-  });
-  const menu = resolveMenuServices(details.services, detailsBody);
+  };
+  const details = extractFreshaBookingDetails(detailsBody, detailsOptions);
+  const calendar = parseFreshaCalendar(input.calendar?.trim() || extractInlineCalendar(input.text, input.raw), timeZone);
+  const calendarText = calendar ? [calendar.summary, calendar.description].filter(Boolean).join("\n") : "";
+  let calendarUsedForDetails = false;
+  if (calendarText && (!details.customer.name || !details.customer.phone || !details.services.length)) {
+    const fromCalendar = extractFreshaBookingDetails(calendarText, detailsOptions);
+    calendarUsedForDetails = true;
+    details.customer.name ??= fromCalendar.customer.name;
+    details.customer.phone ??= fromCalendar.customer.phone;
+    details.customer.email ??= fromCalendar.customer.email;
+    if (!details.services.length) details.services = fromCalendar.services;
+  }
+  if (calendar?.cancelled) eventType = "BOOKING_CANCELLED";
+  const menu = resolveMenuServices(details.services, calendarText ? `${detailsBody}\n${calendarText}` : detailsBody);
   details.services = menu.services;
 
   const diagnostics: FreshaParseDiagnostics = {
@@ -737,6 +755,13 @@ export function parseFreshaEmail(
     slotsWithTime: slotsWithTime.length,
     yearInferred: false,
     durationSource: "none",
+    calendar: {
+      found: Boolean(calendar),
+      startAt: calendar?.startIso ?? null,
+      durationMinutes: calendar?.durationMinutes ?? null,
+      cancelled: calendar?.cancelled ?? false,
+      usedForDetails: calendarUsedForDetails,
+    },
     technicianSource: "none",
     relativeDate: dates.find((date) => date.relative)?.relative ?? null,
     weekdayDate: null,
@@ -760,15 +785,24 @@ export function parseFreshaEmail(
       used: false,
     };
   }
+  // DTSTART/DTEND are exact; they replace whatever time and duration the body text suggested.
+  const applyCalendar = (snapshot: AppointmentSnapshot) => {
+    if (!calendar) return;
+    if (calendar.startIso) snapshot.startAt = calendar.startIso;
+    if (calendar.durationMinutes) snapshot.durationMinutes = calendar.durationMinutes;
+    if (!snapshot.technician && calendarText) snapshot.technician = pickTechnician(normalizeForMatching(tidy(calendarText)), null).technician;
+  };
+  const calendarDuration = Boolean(calendar?.startIso && calendar.durationMinutes);
   const finish = (appointment: AppointmentSnapshot, oldAppointment: AppointmentSnapshot, primary: SnapshotResult): ParsedFreshaEvent => {
     diagnostics.yearInferred = primary.yearInferred;
-    diagnostics.durationSource = primary.snapshot.durationMinutes === null ? "none" : primary.durationSource === "none" ? "inherited" : primary.durationSource;
+    diagnostics.durationSource = calendarDuration ? "ics" : primary.snapshot.durationMinutes === null ? "none" : primary.durationSource === "none" ? "inherited" : primary.durationSource;
     diagnostics.technicianSource = primary.technicianSource;
     const weekdayDate = dates.find((date) => date.weekday)?.weekday;
     if (weekdayDate) diagnostics.weekdayDate = { weekday: weekdayDate.name, offsetDays: weekdayDate.offsetDays, rolledForwardWeek: weekdayDate.rolledForwardWeek };
     // The visit lasts at least as long as all of its services together; a single range or "30min"
     // near the date is often only the first service line, so a larger per-service sum replaces it.
     if (
+      !calendarDuration &&
       appointment.startAt &&
       (summable || (servicesTotalValid && validServiceDurations.length > 1)) &&
       (appointment.durationMinutes === null || appointment.durationMinutes < servicesTotal)
@@ -788,8 +822,8 @@ export function parseFreshaEmail(
     }
     if (diagnostics.servicesDuration) diagnostics.servicesDuration.used = diagnostics.durationSource === "services";
     if (!appointment.technician) diagnostics.missing.push(`technician (expected one of: ${configuredTechnicians().join(", ")})`);
-    if (!dates.length) diagnostics.missing.push("date");
-    if (!times.length) diagnostics.missing.push("time");
+    if (!dates.length && !calendar?.startIso) diagnostics.missing.push("date");
+    if (!times.length && !calendar?.startIso) diagnostics.missing.push("time");
     if (dates.length && times.length && !appointment.startAt) diagnostics.missing.push("start_at (date/time could not be combined or converted in the spa time zone)");
     if (!appointment.durationMinutes) diagnostics.missing.push("duration (no time range like 12:15 - 12:30, no explicit duration, no service durations, and no stored duration to inherit)");
     return {
@@ -832,6 +866,7 @@ export function parseFreshaEmail(
       newResult = snapshotFromSlot(slotsWithTime[0] ?? slots[0], body, null);
     }
     const appointment = { ...newResult.snapshot };
+    applyCalendar(appointment);
     appointment.durationMinutes ??= oldResult.snapshot.durationMinutes;
     if (newResult.snapshot.durationMinutes === null && appointment.durationMinutes !== null) newResult.durationSource = "none";
     return finish(appointment, { ...oldResult.snapshot }, { ...newResult, snapshot: appointment });
@@ -839,6 +874,7 @@ export function parseFreshaEmail(
 
   const primary = snapshotFromSlot(mergeSameDaySlots(slots), body, null);
   const appointment = { ...primary.snapshot };
+  applyCalendar(appointment);
   return finish(
     appointment,
     eventType === "BOOKING_CANCELLED" ? { ...appointment } : { technician: null, startAt: null, durationMinutes: null },
