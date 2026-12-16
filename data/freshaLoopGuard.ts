@@ -21,9 +21,15 @@ export function freshaNoteFromSellerNote(value: string | null | undefined) {
   return note && note !== "None" ? note : null;
 }
 
+function formatNotePrice(priceCents: number | null | undefined, currency: string | null | undefined) {
+  if (!Number.isFinite(priceCents)) return "Chưa rõ";
+  const amount = (priceCents! / 100).toFixed(2);
+  return currency && currency !== "CAD" ? `${amount} ${currency}` : `$${amount}`;
+}
+
 /**
  * Line 1 is what staff read on the Square Blocked Time:
- *   [FRESHA] {clientName} | Tel: {clientPhone} | Services: {freshaServices} | Note: {bookingNotes || "None"}
+ *   Fresha Blocked | Khách: {name} | Tel: {phone} | Dịch vụ: {services} | Giá: {price} | Thời lượng: {minutes}p [Fresha Sync]
  * Line 2 is the machine marker (ref=/event_id=) that dedupe, cancellation and the loop guards match on.
  */
 export function buildFreshaSellerNote(input: {
@@ -33,13 +39,16 @@ export function buildFreshaSellerNote(input: {
   serviceNames: string[];
   customerName?: string | null;
   customerPhone?: string | null;
-  notes?: string | null;
+  priceCents?: number | null;
+  currency?: string | null;
+  durationMinutes?: number | null;
 }) {
-  const name = cleanNotePart(input.customerName, 60) || "Unknown client";
-  const phone = cleanNotePart(input.customerPhone, 25) || "No phone";
-  const services = input.serviceNames.map((service) => cleanNotePart(service, 80)).filter(Boolean).join(", ").slice(0, 200) || "Unknown";
-  const notes = cleanNotePart(input.notes, 200) || "None";
-  const summary = `[FRESHA] ${name} | Tel: ${phone} | Services: ${services} | Note: ${notes}`;
+  const name = cleanNotePart(input.customerName, 60) || "Chưa rõ";
+  const phone = cleanNotePart(input.customerPhone, 25) || "Chưa rõ";
+  const services = input.serviceNames.map((service) => cleanNotePart(service, 80)).filter(Boolean).join(", ").slice(0, 200) || "Chưa rõ";
+  const price = formatNotePrice(input.priceCents, input.currency);
+  const minutes = Number.isFinite(input.durationMinutes) && input.durationMinutes! > 0 ? `${Math.round(input.durationMinutes!)}p` : "Chưa rõ";
+  const summary = `${FRESHA_BLOCKED_LABEL} | Khách: ${name} | Tel: ${phone} | Dịch vụ: ${services} | Giá: ${price} | Thời lượng: ${minutes} ${FRESHA_SYNC_MARKER}`;
   return `${summary}\n${buildFreshaSyncMarker(input)}`.slice(0, 1000);
 }
 

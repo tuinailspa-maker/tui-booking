@@ -87,6 +87,11 @@ async function liveTeamMembers(): Promise<LiveTeamMember[] | null> {
   }
 }
 
+/** Column every new Fresha hold lands on; the manager drags it to the real technician on Square POS. */
+export function freshaHoldTechnician() {
+  return process.env.FRESHA_HOLD_TECHNICIAN?.trim() || "Option 1";
+}
+
 /**
  * Resolves a Fresha technician name to a Square team_member_id.
  * Priority: SQUARE_TEAM_MAP_JSON > live Square team member whose name matches
@@ -240,7 +245,7 @@ async function findBookings(input: {
   return { bookings, startMs, endMs };
 }
 
-export type FreshaCustomerSource = "square_existing_email" | "square_existing_phone" | "square_created" | "fallback_hidden" | "fallback_no_contact" | "fallback_error";
+export type FreshaCustomerSource = "fresha_block_customer" | "square_existing_email" | "square_existing_phone" | "square_created" | "fallback_hidden" | "fallback_no_contact" | "fallback_error";
 
 /**
  * Finds a Square customer by exact email, then phone; creates one when Fresha shared contact details.
@@ -547,7 +552,10 @@ export async function createFreshaSquareBooking(input: {
 
   const customer = input.customer ?? { name: null, phone: null, email: null, hidden: false };
   const services = input.services ?? [];
-  const resolvedCustomer = await resolveFreshaSquareCustomer({ customer, fallbackCustomerId: blockCustomerId });
+  // Holds always use the shared Fresha block customer: matching a Square profile by phone can attach
+  // the wrong client. Name and phone live in the seller note instead.
+  const resolvedCustomer: { customerId: string; source: FreshaCustomerSource } = { customerId: blockCustomerId, source: "fresha_block_customer" };
+  const pricedServices = services.filter((service) => Number.isFinite(service.priceCents));
   // Always a Blocked Time on the Fresha Hold variation: staff create the real appointment, pick the
   // final services and Check Out on Square POS themselves, so Fresha services are never auto-mapped.
   const sellerNote = buildFreshaSellerNote({
@@ -557,7 +565,9 @@ export async function createFreshaSquareBooking(input: {
     serviceNames: services.map((service) => service.name),
     customerName: customer.name,
     customerPhone: customer.phone,
-    notes: input.notes,
+    priceCents: pricedServices.length ? pricedServices.reduce((sum, service) => sum + service.priceCents!, 0) : null,
+    currency: pricedServices[0]?.currency ?? null,
+    durationMinutes: input.durationMinutes,
   });
 
   const startAtUtc = new Date(startMs).toISOString();
@@ -719,7 +729,8 @@ export async function rescheduleFreshaSquareBooking(input: {
     return { updated: false, reason: "not_owned", bookingId: existing.id };
   }
 
-  const teamMemberId = await squareTeamMemberId(input.technician);
+  // Keep whichever technician the manager already dragged the hold onto; only time and length move.
+  const teamMemberId = existing.appointment_segments?.[0]?.team_member_id || await squareTeamMemberId(input.technician);
   const { bookings, startMs, endMs } = await findBookings({ teamMemberId, startAt: input.startAt, durationMinutes: input.durationMinutes });
   for (const booking of bookings) {
     if (!booking.id || booking.id === existing.id || (booking.status && INACTIVE.has(booking.status))) continue;

@@ -1,8 +1,8 @@
 export type BookingSource = "fresha" | "direct";
 
-const FRESHA_TAG = /\[FRESHA\]/i;
+const FRESHA_TAG = /\[FRESHA\]|Fresha Blocked|\[Fresha Sync\]/i;
 
-/** True when any Square note / reference carries the case-insensitive `[FRESHA]` tag. */
+/** True when any Square note / reference carries `[FRESHA]`, `Fresha Blocked` or `[Fresha Sync]` (case-insensitive). */
 export function hasFreshaTag(...values: Array<string | null | undefined>) {
   return values.some((value) => typeof value === "string" && FRESHA_TAG.test(value));
 }
