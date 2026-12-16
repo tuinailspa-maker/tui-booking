@@ -370,7 +370,33 @@ async function resolveServiceVariationVersion(serviceVariationId: string, fresh 
   return { version: null, source: "unresolved" };
 }
 
-type BlockVariationSource = "configured_catalog_search" | "configured_catalog_object" | "configured_item_variation" | "catalog_name_match" | "catalog_any_bookable" | "unresolved";
+type BlockVariationSource = "configured_catalog_search" | "configured_catalog_object" | "configured_item_variation" | "catalog_name_match" | "catalog_unlisted_hold" | "unresolved";
+
+/** Finds a $0 "Fresha Hold / Blocked" variation even when it is not available for online booking. */
+async function unlistedFreeHoldVariation(teamMemberId: string): Promise<CatalogVariation | null> {
+  try {
+    const data = await squareRequest<{
+      items?: { item_data?: { name?: string; variations?: { id?: string; version?: number; is_deleted?: boolean; item_variation_data?: { name?: string; team_member_ids?: string[]; price_money?: { amount?: number } } }[] } }[];
+    }>("/catalog/search-catalog-items", {
+      method: "POST",
+      body: JSON.stringify({ text_filter: "Fresha", product_types: ["APPOINTMENTS_SERVICE"], limit: 50 }),
+    });
+    for (const item of data.items ?? []) {
+      for (const variation of item.item_data?.variations ?? []) {
+        const details = variation.item_variation_data;
+        const name = `${item.item_data?.name ?? ""} ${details?.name ?? ""}`;
+        const teamMemberIds = details?.team_member_ids ?? null;
+        if (!variation.id || variation.is_deleted || !Number.isInteger(variation.version)) continue;
+        if (details?.price_money?.amount !== 0 || !/\b(hold|block(ed)?)\b/i.test(name)) continue;
+        if (teamMemberIds?.length && !teamMemberIds.includes(teamMemberId)) continue;
+        return { id: variation.id, version: variation.version!, itemName: item.item_data?.name ?? "", variationName: details?.name ?? "", teamMemberIds, priceCents: 0 };
+      }
+    }
+  } catch (error) {
+    logSquare("unlisted_hold_lookup_failed", { error: error instanceof Error ? error.message.slice(0, 300) : String(error) });
+  }
+  return null;
+}
 const BLOCK_NAME_PATTERN = /\b(fresha|block(ed)?|blocage|bloqu\w*|reserv\w*|r[eé]serv\w*|busy|hold|occup\w*|kh[oó]a)\b/i;
 
 /**
@@ -411,16 +437,19 @@ async function resolveBlockServiceVariation(configuredId: string, teamMemberId: 
   const preferredName = process.env.SQUARE_FRESHA_BLOCK_SERVICE_NAME?.trim() || "Fresha Hold / Blocked";
   const label = (variation: CatalogVariation) => `${variation.itemName} ${variation.variationName}`;
   const normalizedLabel = (variation: CatalogVariation) => normalizeTechnicianName(label(variation));
-  const byConfiguredName = usable.find((variation) => normalizedLabel(variation).includes(normalizeTechnicianName(preferredName)));
-  // Only an explicit $0 price counts as free; variable-price services (e.g. Body Waxing) report no price_money.
+  // Only an explicit $0 price counts as free; variable-price services report no price_money.
   const isFree = (variation: CatalogVariation) => variation.priceCents === 0 || /\bfree\b/i.test(label(variation));
   const isFreshaHold = (variation: CatalogVariation) => /\bfresha\b/i.test(label(variation)) && /\b(hold|block(ed)?)\b/i.test(label(variation));
+  // A hold must never be a paid service (e.g. "Body Waxing $15.00"): every candidate is a $0 or Fresha hold variation.
+  const byConfiguredName = usable.find((variation) => normalizedLabel(variation).includes(normalizeTechnicianName(preferredName)) && (isFree(variation) || isFreshaHold(variation)));
   const byFreshaHold = usable.find((variation) => isFreshaHold(variation) && isFree(variation)) ?? usable.find(isFreshaHold);
-  const keywordMatches = usable.filter((variation) => BLOCK_NAME_PATTERN.test(label(variation)));
-  const byKeyword = keywordMatches.find(isFree) ?? keywordMatches[0];
+  const byKeyword = usable.find((variation) => BLOCK_NAME_PATTERN.test(label(variation)) && isFree(variation));
   const byFree = usable.find(isFree);
-  const replacement = byConfiguredName ?? byFreshaHold ?? byKeyword ?? byFree ?? usable[0];
-  const source: BlockVariationSource = byConfiguredName || byFreshaHold || byKeyword || byFree ? "catalog_name_match" : replacement ? "catalog_any_bookable" : "unresolved";
+  const listed = byConfiguredName ?? byFreshaHold ?? byKeyword ?? byFree;
+  // The hold item may be hidden from online booking, so it is missing from the bookable list.
+  const unlisted = listed ? null : await unlistedFreeHoldVariation(teamMemberId);
+  const replacement = listed ?? unlisted ?? undefined;
+  const source: BlockVariationSource = listed ? "catalog_name_match" : unlisted ? "catalog_unlisted_hold" : "unresolved";
   const holdNotAssigned = !byConfiguredName && !byFreshaHold && (variations ?? []).some((variation) => isFreshaHold(variation) || normalizedLabel(variation).includes(normalizeTechnicianName(preferredName)));
   if (holdNotAssigned) {
     logSquare("block_service_hold_not_assigned_to_team_member", {
@@ -542,7 +571,9 @@ async function planRealServiceSegments(services: FreshaService[], totalMinutes: 
       });
       continue;
     }
-    const byName = await matchFreshaServiceVariation(service.name, teamMemberId);
+    const byName =
+      (service.category ? await matchFreshaServiceVariation(`${service.category} ${service.name}`, teamMemberId) : null) ??
+      (await matchFreshaServiceVariation(service.name, teamMemberId));
     if (byName) {
       resolved.push({ serviceVariationId: byName.id, version: byName.version, minutes: service.durationMinutes, label: `${byName.itemName}${byName.variationName ? ` / ${byName.variationName}` : ""}` });
       continue;

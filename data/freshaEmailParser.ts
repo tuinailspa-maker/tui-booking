@@ -1,5 +1,6 @@
 import { extractFreshaBookingDetails, type FreshaCustomer, type FreshaDetailsDiagnostics, type FreshaService } from "@/data/freshaBookingDetails";
 import { resolveMenuServices, type MenuMatchDiagnostics } from "@/data/freshaMenuMatch";
+import { decodeLooseQuotedPrintable } from "@/data/freshaMime";
 
 export type FreshaEventType = "BOOKING_CREATED" | "BOOKING_RESCHEDULED" | "BOOKING_CANCELLED";
 
@@ -689,10 +690,18 @@ export function parseFreshaEmail(
   now: Date = new Date(),
   options: { excludedEmails?: string[]; excludedPhones?: string[] } = {},
 ): ParsedFreshaEvent {
-  const plain = input.text?.trim() ?? "";
-  const html = input.html?.trim() ?? "";
-  const bodySource: FreshaParseDiagnostics["bodySource"] = plain ? "text" : html ? "html" : input.raw?.trim() ? "raw" : "empty";
-  const rawBody = plain || (html ? textFromHtml(html) : "") || input.raw?.trim() || "";
+  const looksLikeHtml = (value: string) => /<(?:!doctype|html|body|table|div|td|br|p|span)\b[^>]*>/i.test(value);
+  const asText = (value: string) => {
+    const decoded = decodeLooseQuotedPrintable(value);
+    return looksLikeHtml(decoded) ? textFromHtml(decoded) : decoded;
+  };
+  const plainText = input.text?.trim() ? asText(input.text.trim()) : "";
+  const htmlText = input.html?.trim() ? textFromHtml(decodeLooseQuotedPrintable(input.html.trim())) : "";
+  // Fresha's text/plain part can be a stub ("View in browser"); prefer the HTML when only it carries the appointment.
+  const hasAppointment = (value: string) => /\d{1,2}[:h.]\d{2}|\d{1,2}\s*(?:am|pm)\b/i.test(value) && /\d{1,3}\s*(?:m|min|mins|minutes|h)\b|\$\s?\d|\d\s?\$/i.test(value);
+  const useHtml = Boolean(htmlText) && (!plainText || (!hasAppointment(plainText) && hasAppointment(htmlText)));
+  const bodySource: FreshaParseDiagnostics["bodySource"] = useHtml ? "html" : plainText ? "text" : input.raw?.trim() ? "raw" : "empty";
+  const rawBody = (useHtml ? htmlText : plainText) || (input.raw?.trim() ? asText(input.raw.trim()) : "");
   const subject = normalizeForMatching(tidy(input.subject ?? ""));
   const forwarded = stripForwardedHeaders(normalizeForMatching(tidy(rawBody)));
   const greeted = stripGreetings(forwarded.text);
