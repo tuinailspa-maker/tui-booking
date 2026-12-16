@@ -557,6 +557,21 @@ function configuredTechnicians() {
 
 const DEFAULT_TECHNICIANS = ["Nana", "Jenny", "Melika", "Option 1", "Option 2"];
 
+function technicianKey(name: string) {
+  return normalizeForMatching(name).toLowerCase().split(/[\s\u00a0\-_]+/).filter(Boolean).join(" ");
+}
+
+/**
+ * Returns the configured technician the parsed name equals exactly, or null.
+ * Whole-name equality means "Option 12" or "Option 1a" never resolve to "Option 1".
+ */
+export function knownTechnician(name: string | null | undefined) {
+  if (!name?.trim()) return null;
+  const wanted = technicianKey(name);
+  const matches = configuredTechnicians().filter((candidate) => technicianKey(candidate) === wanted);
+  return matches.length === 1 ? matches[0] : null;
+}
+
 function technicianMentions(text: string) {
   const matches: { name: string; index: number; contextual: boolean; strength: 0 | 1 | 2 }[] = [];
   for (const name of configuredTechnicians()) {
