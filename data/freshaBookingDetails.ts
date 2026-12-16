@@ -15,7 +15,23 @@ export type FreshaService = {
   menuServiceId?: string;
   /** Fresha's category prefix from "<Category> • <Service>" lines, e.g. "Nail Enhancement : Acrylic / Builder Gel / Gel X". */
   category?: string | null;
+  /** True when Fresha only named the parent service group (Partner "booked online <Group> with <Tech>"). */
+  groupOnly?: boolean;
 };
+
+/**
+ * Reads the parent service group from Fresha Partner emails:
+ * "The following appointment has been booked online <Group> with <Technician> ...".
+ */
+export function extractFreshaServiceGroup(text: string): string | null {
+  const flat = text.replace(/\s+/g, " ");
+  const match = flat.match(/booked\s+online\s*[:\-–]?\s*(.{3,160}?)\s+with\s+(?!you\b|us\b)[^\s,.]+/i);
+  if (!match) return null;
+  const group = match[1].replace(/^[\s"'“”:\-–]+|[\s"'“”:\-–]+$/g, "").trim();
+  if (!group || group.length > 120) return null;
+  if (/\d{1,2}[:h.]\d{2}|\b\d{1,2}\s*(?:am|pm)\b|\$\s?\d|https?:|@/i.test(group)) return null;
+  return group;
+}
 
 export type FreshaDetailsDiagnostics = {
   customerNameSource: "label" | "heading" | "sentence" | "subject" | "near_contact" | "none";

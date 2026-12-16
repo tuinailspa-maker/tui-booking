@@ -653,9 +653,12 @@ export async function createFreshaSquareBooking(input: {
 
   const customer = input.customer ?? { name: null, phone: null, email: null, hidden: false };
   const services = input.services ?? [];
-  // Holds always use the shared Fresha block customer: matching a Square profile by phone can attach
-  // the wrong client. Name and phone live in the seller note instead.
-  const resolvedCustomer: { customerId: string; source: FreshaCustomerSource } = { customerId: blockCustomerId, source: "fresha_block_customer" };
+  // Real Square customer (exact email/phone search, else create); the shared block customer only
+  // when Fresha gave no contact details or Square failed.
+  const resolvedCustomer: { customerId: string; source: FreshaCustomerSource } =
+    customer.phone || customer.email
+      ? await resolveFreshaSquareCustomer({ customer, fallbackCustomerId: blockCustomerId })
+      : { customerId: blockCustomerId, source: "fresha_block_customer" };
   const pricedServices = services.filter((service) => Number.isFinite(service.priceCents));
   const sellerNote = buildFreshaSellerNote({
     eventType: input.eventType,
@@ -740,7 +743,10 @@ export async function createFreshaSquareBooking(input: {
   let customerSource: FreshaCustomerSource = resolvedCustomer.source;
   let serviceVariationId = blockServiceVariationId;
   let result: { booking?: { id?: string } };
-  const realPlan = await planRealServiceSegments(services, input.durationMinutes, teamMemberId);
+  // A parent group alone ("Nail Enhancement : ...") has no single Square variation: hold the exact .ics minutes.
+  const groupOnly = services.some((service) => service.groupOnly);
+  if (groupOnly) logSquare("real_service_group_only_hold", { eventKey: input.eventKey.slice(0, 48), groups: services.map((service) => service.name), durationMinutes: input.durationMinutes });
+  const realPlan = groupOnly ? null : await planRealServiceSegments(services, input.durationMinutes, teamMemberId);
   let serviceMatched = Boolean(realPlan);
   const holdPlan = (block: { id: string | null; version: number | null }): FreshaSegmentPlan[] => [
     { serviceVariationId: block.id!, version: block.version, durationMinutes: Math.round(input.durationMinutes), label: "Fresha Hold" },

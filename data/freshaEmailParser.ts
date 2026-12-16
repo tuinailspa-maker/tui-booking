@@ -1,4 +1,4 @@
-import { extractFreshaBookingDetails, type FreshaCustomer, type FreshaDetailsDiagnostics, type FreshaService } from "@/data/freshaBookingDetails";
+import { extractFreshaBookingDetails, extractFreshaServiceGroup, type FreshaCustomer, type FreshaDetailsDiagnostics, type FreshaService } from "@/data/freshaBookingDetails";
 import { resolveMenuServices, type MenuMatchDiagnostics } from "@/data/freshaMenuMatch";
 import { decodeLooseQuotedPrintable } from "@/data/freshaMime";
 import { extractInlineCalendar, parseFreshaCalendar } from "@/data/freshaIcs";
@@ -742,6 +742,10 @@ export function parseFreshaEmail(
   if (calendar?.cancelled) eventType = "BOOKING_CANCELLED";
   const menu = resolveMenuServices(details.services, calendarText ? `${detailsBody}\n${calendarText}` : detailsBody);
   details.services = menu.services;
+  if (!details.services.length) {
+    const group = extractFreshaServiceGroup(detailsBody) ?? (calendarText ? extractFreshaServiceGroup(calendarText) : null);
+    if (group) details.services = [{ name: group, category: group, durationMinutes: null, priceCents: null, currency: null, groupOnly: true }];
+  }
 
   const diagnostics: FreshaParseDiagnostics = {
     bodySource,
