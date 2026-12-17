@@ -310,7 +310,7 @@ export async function squareRequest<T>(path: string, init: RequestInit = {}): Pr
   return data;
 }
 
-type SquareCustomer = { id: string; phone_number?: string; given_name?: string; family_name?: string };
+type SquareCustomer = { id: string; phone_number?: string; given_name?: string; family_name?: string; note?: string };
 
 export async function findSquareCustomerByPhone(phone: string): Promise<SquareCustomer | null> {
   const normalizedPhone = normalizeNorthAmericanPhone(phone);
