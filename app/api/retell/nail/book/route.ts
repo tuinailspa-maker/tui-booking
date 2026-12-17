@@ -1,9 +1,25 @@
 import { createHash } from "node:crypto";
 import { findVerifiedRetellCallContact } from "@/data/retellCallContacts";
-import { errorResponse, retellAuthError, findOrCreateSquareCustomer, findSquareCustomerByPhone, findService, getEligibleTeamMembers, getLiveService, getLiveServiceAddOn, isRepairTimeAllowed, matchTeamById, normalizeNorthAmericanPhone, parseRetellJson, parseServiceAddOn, parseStartAt, readCallId, readCategory, readCustomerName, readLanguage, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
+import { torontoDateTimeToIso, parsePreferredTime, isValidDate, errorResponse, retellAuthError, findOrCreateSquareCustomer, findSquareCustomerByPhone, findService, getEligibleTeamMembers, getLiveService, getLiveServiceAddOn, isRepairTimeAllowed, matchTeamById, normalizeNorthAmericanPhone, parseRetellJson, parseServiceAddOn, parseStartAt, readCallId, readCategory, readCustomerName, readLanguage, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
 
 type SquareAvailability = { start_at?: string; appointment_segments?: { service_variation_id?: string; team_member_id?: string; duration_minutes?: number }[] };
 type SquareBooking = { id: string; version?: number; start_at?: string; status?: string; appointment_segments?: { duration_minutes?: number; team_member_id?: string; service_variation_id?: string }[] };
+
+
+function resolveStartAtFromDateAndTime(body: Record<string, unknown>): unknown {
+  if (typeof body.start_at === "string" && body.start_at.trim().length > 0) {
+    return body.start_at.trim();
+  }
+  const rawDate = typeof body.date === "string" ? body.date.trim() : "";
+  const rawTime = typeof body.time === "string" ? body.time.trim() : "";
+  if (isValidDate(rawDate) && rawTime) {
+    const minutes = parsePreferredTime(rawTime);
+    if (typeof minutes === "number") {
+      return torontoDateTimeToIso(rawDate, minutes);
+    }
+  }
+  return body.start_at;
+}
 
 export async function POST(request: Request) {
   const authError = await retellAuthError(request);
@@ -27,7 +43,7 @@ export async function POST(request: Request) {
     const category = readCategory(body.service_category);
     const rawServiceName = body.service_name ?? body.service;
     const serviceName = readText(typeof rawServiceName === "string" ? rawServiceName.replace(/^[\\"']+|[\\"']+$/g, "").trim() : rawServiceName, "service_name", 160)!;
-    const startAt = parseStartAt(body.start_at);
+    const startAt = parseStartAt(resolveStartAtFromDateAndTime(body));
     const notes = readText(body.notes, "notes", 500, false) ?? undefined;
     const service = findService(category, serviceName);
     const liveService = await getLiveService(service);
