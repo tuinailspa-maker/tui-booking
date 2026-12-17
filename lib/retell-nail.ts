@@ -245,6 +245,20 @@ const SHORT_SERVICE_ALIASES: Record<string, Record<string, string[]>> = {
   },
 };
 
+const SHORT_SERVICE_ALIASES: Record<string, Record<string, string[]>> = {
+  hands: {
+    "manicure": ["manicure no polish", "manicure", "classic manicure", "hands"],
+    "shellac": ["shellac", "gel polish", "gel"],
+    "regular": ["regular polish", "regular"],
+    "refill": ["refill", "fill"],
+    "new set": ["new set", "full set", "extensions"],
+  },
+  feet: {
+    "pedicure": ["pedicure no polish", "pedicure", "classic pedicure", "feet"],
+    "touch up": ["touch up", "polish change"],
+  },
+};
+
 export function findService(category: NailServiceCategory, name: string): NailServiceVariation {
   const cleaned = name.replace(/^["'\\]+|["'\\]+$/g, "").trim();
   const needle = normalizeName(cleaned);
