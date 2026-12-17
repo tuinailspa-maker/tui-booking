@@ -231,18 +231,47 @@ const REMOVAL_ALIASES: Record<string, string[]> = {
   "removal-enhancement": ["enhancement remover", "enhancement removal", "acrylic removal", "gel x removal", "remover enhancement"],
 };
 
+const SHORT_SERVICE_ALIASES: Record<string, Record<string, string[]>> = {
+  hands: {
+    "manicure": ["manicure no polish", "manicure", "classic manicure", "hands"],
+    "shellac": ["shellac", "gel polish", "gel"],
+    "regular": ["regular polish", "regular"],
+    "refill": ["refill", "fill"],
+    "new set": ["new set", "full set", "extensions"],
+  },
+  feet: {
+    "pedicure": ["pedicure no polish", "pedicure", "classic pedicure", "feet"],
+    "touch up": ["touch up", "polish change"],
+  },
+};
+
 export function findService(category: NailServiceCategory, name: string): NailServiceVariation {
-  const needle = normalizeName(name);
+  const cleaned = name.replace(/^["'\\]+|["'\\]+$/g, "").trim();
+  const needle = normalizeName(cleaned);
   if (category === "removal" && needle === "remover") {
     throw new RetellApiError("Please specify Shellac / Gel Polish removal or nail enhancement removal.", 400);
   }
-  const found = SQUARE_SERVICE_VARIATIONS[category].find((service) =>
-    service.serviceId === name
+  const variations = SQUARE_SERVICE_VARIATIONS[category];
+  let found = variations.find((service) =>
+    service.serviceId === cleaned
     || normalizeName(service.nameEn) === needle
     || normalizeName(service.nameFr) === needle
     || (REMOVAL_ALIASES[service.serviceId] ?? []).some((alias) => normalizeName(alias) === needle),
   );
-  if (!found) throw new RetellApiError(`No Square service mapping was found for "${name}" in ${category}.`, 400);
+  if (!found && needle) {
+    found = variations.find((service) =>
+      normalizeName(service.nameEn).includes(needle)
+      || normalizeName(service.nameFr).includes(needle)
+      || needle.includes(normalizeName(service.nameEn)),
+    );
+  }
+  if (!found && SHORT_SERVICE_ALIASES[category]?.[needle]) {
+    const candidates = SHORT_SERVICE_ALIASES[category][needle];
+    found = variations.find((service) =>
+      candidates.some((c) => normalizeName(service.nameEn).includes(c) || normalizeName(service.nameFr).includes(c)),
+    );
+  }
+  if (!found) throw new RetellApiError(`No Square service mapping was found for "${cleaned}" in ${category}.`, 400);
   return found;
 }
 
