@@ -259,13 +259,37 @@ const SHORT_SERVICE_ALIASES: Record<string, Record<string, string[]>> = {
   },
 };
 
+const SHORT_SERVICE_ALIASES: Record<string, Record<string, string[]>> = {
+  repair: {
+    "repair": ["repair", "nail repair", "broken nail", "chipped nail", "fix nail"],
+    "nail repair": ["repair", "nail repair", "broken nail", "fix nail"],
+  },
+  hands: {
+    "manicure": ["manicure no polish", "manicure", "classic manicure", "hands"],
+    "shellac": ["shellac", "gel polish", "gel"],
+    "regular": ["regular polish", "regular"],
+    "refill": ["refill", "fill"],
+    "new set": ["new set", "full set", "extensions"],
+    "overlay": ["overlay", "builder gel", "gel x", "acrylic"],
+  },
+  feet: {
+    "pedicure": ["pedicure no polish", "pedicure", "classic pedicure", "feet"],
+    "touch up": ["touch up", "polish change"],
+  },
+  wax: {
+    "wax": ["wax", "waxing"],
+    "bikini": ["bikini"],
+    "brazilian": ["brazilian"],
+  },
+};
+
 export function findService(category: NailServiceCategory, name: string): NailServiceVariation {
-  const cleaned = name.replace(/^["'\\]+|["'\\]+$/g, "").trim();
+  const cleaned = name.replace(/^(?:\\"|\\'|["'\\])+|(?:\\"|\\'|["'\\])+$/g, "").trim();
   const needle = normalizeName(cleaned);
   if (category === "removal" && needle === "remover") {
     throw new RetellApiError("Please specify Shellac / Gel Polish removal or nail enhancement removal.", 400);
   }
-  const variations = SQUARE_SERVICE_VARIATIONS[category];
+  const variations = SQUARE_SERVICE_VARIATIONS[category] ?? [];
   let found = variations.find((service) =>
     service.serviceId === cleaned
     || normalizeName(service.nameEn) === needle
@@ -276,7 +300,8 @@ export function findService(category: NailServiceCategory, name: string): NailSe
     found = variations.find((service) =>
       normalizeName(service.nameEn).includes(needle)
       || normalizeName(service.nameFr).includes(needle)
-      || needle.includes(normalizeName(service.nameEn)),
+      || needle.includes(normalizeName(service.nameEn))
+      || (category === "repair" && needle.includes("repair")),
     );
   }
   if (!found && SHORT_SERVICE_ALIASES[category]?.[needle]) {
@@ -285,7 +310,12 @@ export function findService(category: NailServiceCategory, name: string): NailSe
       candidates.some((c) => normalizeName(service.nameEn).includes(c) || normalizeName(service.nameFr).includes(c)),
     );
   }
-  if (!found) throw new RetellApiError(`No Square service mapping was found for "${cleaned}" in ${category}.`, 400);
+  if (!found && variations.length === 1 && needle) {
+    found = variations[0];
+  }
+  if (!found) {
+    throw new RetellApiError(`No Square service mapping was found for "${cleaned}" in ${category}.`, 400);
+  }
   return found;
 }
 
