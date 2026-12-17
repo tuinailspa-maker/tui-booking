@@ -1,3 +1,7 @@
+const MIN_SQUARE_AVAILABILITY_MS = 60 * 60 * 1000;
+function ensureMinOneHourRange(startMs: number, endMs: number): number {
+  return Math.max(endMs, startMs + MIN_SQUARE_AVAILABILITY_MS);
+}
 import { createHash } from "node:crypto";
 import { findVerifiedRetellCallContact } from "@/data/retellCallContacts";
 import { torontoDateTimeToIso, parsePreferredTime, isValidDate, errorResponse, retellAuthError, findOrCreateSquareCustomer, findSquareCustomerByPhone, findService, getEligibleTeamMembers, getLiveService, getLiveServiceAddOn, isRepairTimeAllowed, matchTeamById, normalizeNorthAmericanPhone, parseRetellJson, parseServiceAddOn, parseStartAt, readCallId, readCategory, readCustomerName, readLanguage, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
