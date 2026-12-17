@@ -232,58 +232,6 @@ const REMOVAL_ALIASES: Record<string, string[]> = {
 };
 
 const SHORT_SERVICE_ALIASES: Record<string, Record<string, string[]>> = {
-  hands: {
-    "manicure": ["manicure no polish", "manicure", "classic manicure", "hands"],
-    "shellac": ["shellac", "gel polish", "gel"],
-    "regular": ["regular polish", "regular"],
-    "refill": ["refill", "fill"],
-    "new set": ["new set", "full set", "extensions"],
-  },
-  feet: {
-    "pedicure": ["pedicure no polish", "pedicure", "classic pedicure", "feet"],
-    "touch up": ["touch up", "polish change"],
-  },
-};
-
-const SHORT_SERVICE_ALIASES: Record<string, Record<string, string[]>> = {
-  hands: {
-    "manicure": ["manicure no polish", "manicure", "classic manicure", "hands"],
-    "shellac": ["shellac", "gel polish", "gel"],
-    "regular": ["regular polish", "regular"],
-    "refill": ["refill", "fill"],
-    "new set": ["new set", "full set", "extensions"],
-  },
-  feet: {
-    "pedicure": ["pedicure no polish", "pedicure", "classic pedicure", "feet"],
-    "touch up": ["touch up", "polish change"],
-  },
-};
-
-const SHORT_SERVICE_ALIASES: Record<string, Record<string, string[]>> = {
-  repair: {
-    "repair": ["repair", "nail repair", "broken nail", "chipped nail", "fix nail"],
-    "nail repair": ["repair", "nail repair", "broken nail", "fix nail"],
-  },
-  hands: {
-    "manicure": ["manicure no polish", "manicure", "classic manicure", "hands"],
-    "shellac": ["shellac", "gel polish", "gel"],
-    "regular": ["regular polish", "regular"],
-    "refill": ["refill", "fill"],
-    "new set": ["new set", "full set", "extensions"],
-    "overlay": ["overlay", "builder gel", "gel x", "acrylic"],
-  },
-  feet: {
-    "pedicure": ["pedicure no polish", "pedicure", "classic pedicure", "feet"],
-    "touch up": ["touch up", "polish change"],
-  },
-  wax: {
-    "wax": ["wax", "waxing"],
-    "bikini": ["bikini"],
-    "brazilian": ["brazilian"],
-  },
-};
-
-const SHORT_SERVICE_ALIASES: Record<string, Record<string, string[]>> = {
   repair: {
     "repair": ["repair", "nail repair", "broken nail", "chipped nail", "fix nail"],
     "nail repair": ["repair", "nail repair", "broken nail", "fix nail"],
