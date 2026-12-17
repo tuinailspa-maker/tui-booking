@@ -25,7 +25,8 @@ export async function POST(request: Request) {
     const customerPhone = normalizeNorthAmericanPhone(rawCustomerPhone);
     const language = readLanguage(body.language);
     const category = readCategory(body.service_category);
-    const serviceName = readText(body.service_name, "service_name", 160)!;
+    const rawServiceName = body.service_name ?? body.service;
+    const serviceName = readText(typeof rawServiceName === "string" ? rawServiceName.replace(/^[\\"']+|[\\"']+$/g, "").trim() : rawServiceName, "service_name", 160)!;
     const startAt = parseStartAt(body.start_at);
     const notes = readText(body.notes, "notes", 500, false) ?? undefined;
     const service = findService(category, serviceName);
