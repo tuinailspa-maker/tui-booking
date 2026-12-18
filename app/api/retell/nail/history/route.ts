@@ -88,40 +88,50 @@ async function searchCustomer(phone: string | null, name: string | null): Promis
 }
 
 async function listCustomerBookings(customerId: string, locationId: string): Promise<SquareBooking[]> {
-  const from = new Date(Date.now() - HISTORY_LOOKBACK_MS).toISOString();
-  const through = new Date(Date.now() + UPCOMING_LOOKAHEAD_MS).toISOString();
-  const bookings: SquareBooking[] = [];
-  let cursor: string | undefined;
+  const now = Date.now();
+  const minTime = now - HISTORY_LOOKBACK_MS;
+  const maxTime = now + UPCOMING_LOOKAHEAD_MS;
+  const CHUNK_MS = 30 * 24 * 60 * 60 * 1000;
+  const byId = new Map<string, SquareBooking>();
 
-  for (let page = 0; page < 5; page += 1) {
-    const params = new URLSearchParams({
-      location_id: locationId,
-      customer_id: customerId,
-      start_at_min: from,
-      start_at_max: through,
-      limit: "100",
-    });
-    if (cursor) params.set("cursor", cursor);
+  for (let windowStart = minTime; windowStart < maxTime; windowStart += CHUNK_MS) {
+    const windowEnd = Math.min(windowStart + CHUNK_MS, maxTime);
+    const from = new Date(windowStart).toISOString();
+    const through = new Date(windowEnd).toISOString();
+    let cursor: string | undefined;
 
-    let result: { bookings?: SquareBooking[]; cursor?: string };
-    try {
-      result = await squareRequest<{ bookings?: SquareBooking[]; cursor?: string }>(
-        `/bookings?${params.toString()}`,
-        { method: "GET" },
-      );
-    } catch (error) {
-      if (error instanceof RetellApiError && /^resource not found\.?$/i.test(error.message.trim())) {
-        return bookings;
+    for (let page = 0; page < 5; page += 1) {
+      const params = new URLSearchParams({
+        location_id: locationId,
+        customer_id: customerId,
+        start_at_min: from,
+        start_at_max: through,
+        limit: "100",
+      });
+      if (cursor) params.set("cursor", cursor);
+
+      let result: { bookings?: SquareBooking[]; cursor?: string };
+      try {
+        result = await squareRequest<{ bookings?: SquareBooking[]; cursor?: string }>(
+          `/bookings?${params.toString()}`,
+          { method: "GET" },
+        );
+      } catch (error) {
+        if (error instanceof RetellApiError && /^resource not found\.?$/i.test(error.message.trim())) {
+          break;
+        }
+        throw error;
       }
-      throw error;
-    }
 
-    bookings.push(...(result.bookings ?? []));
-    cursor = result.cursor;
-    if (!cursor) break;
+      for (const b of result.bookings ?? []) {
+        if (b.id) byId.set(b.id, b);
+      }
+      cursor = result.cursor;
+      if (!cursor) break;
+    }
   }
 
-  return bookings;
+  return [...byId.values()];
 }
 
 async function readServiceNames(bookings: SquareBooking[]): Promise<Map<string, string>> {
