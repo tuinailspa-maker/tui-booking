@@ -1,3 +1,11 @@
+const MIN_SQUARE_AVAILABILITY_MS = 60 * 60 * 1000;
+function clampMinOneHourEndMs(startMs: number, endMs: number): number {
+  if (!Number.isFinite(startMs)) return endMs;
+  if (!Number.isFinite(endMs) || endMs - startMs < MIN_SQUARE_AVAILABILITY_MS) {
+    return startMs + MIN_SQUARE_AVAILABILITY_MS;
+  }
+  return endMs;
+}
 import { errorResponse, retellAuthError, findService, getEligibleTeamMembers, getLiveService, getLiveServiceAddOn, isValidDate, parseRetellJson, parsePreferredTime, parseServiceAddOn, readCategory, readText, requireSquareLocation, RetellApiError, squareRequest, torontoDateTimeToIso } from "@/lib/retell-nail";
 import { SQUARE_NAIL_TIME_ZONE } from "@/lib/square-nail-map";
 

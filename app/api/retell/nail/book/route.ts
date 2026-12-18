@@ -1,4 +1,12 @@
 const MIN_SQUARE_AVAILABILITY_MS = 60 * 60 * 1000;
+function clampMinOneHourEndMs(startMs: number, endMs: number): number {
+  if (!Number.isFinite(startMs)) return endMs;
+  if (!Number.isFinite(endMs) || endMs - startMs < MIN_SQUARE_AVAILABILITY_MS) {
+    return startMs + MIN_SQUARE_AVAILABILITY_MS;
+  }
+  return endMs;
+}
+const MIN_SQUARE_AVAILABILITY_MS = 60 * 60 * 1000;
 function ensureMinOneHourRange(startMs: number, endMs: number): number {
   return Math.max(endMs, startMs + MIN_SQUARE_AVAILABILITY_MS);
 }
