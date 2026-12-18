@@ -36,7 +36,7 @@ type SquareCatalogObject = {
   item_variation_data?: { name?: string };
 };
 
-async function fetchServiceNames(variationIds: string[]): Promise> {
+async function fetchServiceNames(variationIds: string[]): Promise<Map<string, string>> {
   const uniqueIds = [...new Set(variationIds.filter(Boolean))];
   const map = new Map<string, string>();
   if (uniqueIds.length === 0) return map;
