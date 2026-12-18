@@ -6,7 +6,6 @@ function clampMinOneHourEndMs(startMs: number, endMs: number): number {
   }
   return endMs;
 }
-const MIN_SQUARE_AVAILABILITY_MS = 60 * 60 * 1000;
 function ensureMinOneHourRange(startMs: number, endMs: number): number {
   return Math.max(endMs, startMs + MIN_SQUARE_AVAILABILITY_MS);
 }
