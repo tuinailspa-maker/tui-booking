@@ -68,7 +68,7 @@ export async function POST(request: Request) {
     const availability = await squareRequest<{ availabilities?: SquareAvailability[] }>("/bookings/availability/search", {
       method: "POST",
       body: JSON.stringify({ query: { filter: {
-        start_at_range: { start_at: startAt.toISOString(), end_at: windowEnd },
+        start_at_range: { start_at: startAt.toISOString(), end_at: new Date(Math.max(Date.parse(windowEnd), startAt.getTime() + 60 * 60 * 1000)).toISOString() },
         location_id: locationId,
         segment_filters: [
           { service_variation_id: liveService.variationId, team_member_id_filter: { any: candidates.map((member) => member.id) } },
