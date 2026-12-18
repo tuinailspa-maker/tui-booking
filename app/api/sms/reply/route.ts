@@ -20,29 +20,37 @@ function twimlMessage(text: string) {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
-  return new Response(`<?xml version="1.0" encoding="UTF-8"?><Response><Message>${escaped}</Message></Response>`, {
-    status: 200,
-    headers: { "Content-Type": "text/xml; charset=utf-8" },
-  });
+
+  return new Response(
+    `<?xml version="1.0" encoding="UTF-8"?><Response><Message>${escaped}</Message></Response>`,
+    {
+      status: 200,
+      headers: { "Content-Type": "text/xml; charset=utf-8" },
+    },
+  );
 }
 
-async function getLatestUpcomingBooking(customerId: string, locationId: string): Promise<SquareBooking | null> {
+async function getLatestUpcomingBooking(
+  customerId: string,
+  locationId: string,
+): Promise<SquareBooking | null> {
   const url = new URL("https://connect.squareup.com/v2/bookings");
   url.searchParams.set("location_id", locationId);
   url.searchParams.set("customer_id", customerId);
   url.searchParams.set("start_at_min", new Date(Date.now() - 15 * 60 * 1000).toISOString());
   url.searchParams.set("limit", "20");
 
-  const res = await squareRequest<{ bookings?: SquareBooking[] }>(`/bookings${url.search}`, {
-    method: "GET",
-  });
+  const res = await squareRequest<{ bookings?: SquareBooking[] }>(
+    `/bookings${url.search}`,
+    { method: "GET" },
+  );
 
   const now = Date.now();
   const upcoming = (res.bookings ?? [])
     .filter(
       (b) =>
         ["ACCEPTED", "PENDING"].includes(b.status ?? "") &&
-        b.start_at &&
+        typeof b.start_at === "string" &&
         Date.parse(b.start_at) >= now - 15 * 60 * 1000,
     )
     .sort((a, b) => Date.parse(a.start_at!) - Date.parse(b.start_at!));
@@ -54,25 +62,37 @@ export async function POST(request: Request) {
   try {
     const raw = await request.text();
     const params = new URLSearchParams(raw);
-    const fromRaw = params.get("From") ?? "";
+    const fromRaw = (params.get("From") ?? "").trim();
     const choice = (params.get("Body") ?? "").trim();
+
+    if (!fromRaw) {
+      return twimlMessage("Tui Nail & Spa: Missing sender phone number.");
+    }
 
     const phone = normalizeNorthAmericanPhone(fromRaw);
     const locationId = requireSquareLocation();
     const customer = await findSquareCustomerByPhone(phone);
 
     if (!customer) {
-      return twimlMessage("Tui Nail & Spa: We could not find your profile. Please call us to update your booking.");
+      return twimlMessage(
+        "Tui Nail & Spa: We could not find your profile. Please call us to update your booking.",
+      );
     }
 
     const booking = await getLatestUpcomingBooking(customer.id, locationId);
     if (!booking) {
-      return twimlMessage("Tui Nail & Spa: No upcoming active appointment was found on your profile.");
+      return twimlMessage(
+        "Tui Nail & Spa: No upcoming active appointment was found on your profile.",
+      );
     }
 
     if (choice === "1") {
       if (typeof booking.version === "number") {
-        const updatedNote = [booking.customer_note, "[SMS CONFIRMED: 1]"].filter(Boolean).join(" ").slice(0, 450);
+        const updatedNote = [booking.customer_note, "[SMS CONFIRMED: 1]"]
+          .filter(Boolean)
+          .join(" ")
+          .slice(0, 450);
+
         await squareRequest(`/bookings/${encodeURIComponent(booking.id)}`, {
           method: "PUT",
           body: JSON.stringify({
@@ -86,13 +106,19 @@ export async function POST(request: Request) {
           }),
         });
       }
-      return twimlMessage("1 confirmed! Your appointment at Tui Nail & Spa is confirmed on Square. See you soon!");
+
+      return twimlMessage(
+        "1 confirmed! Your appointment at Tui Nail & Spa is confirmed on Square. See you soon!",
+      );
     }
 
     if (choice === "2") {
       if (typeof booking.version !== "number") {
-        return twimlMessage("Tui Nail & Spa: Could not verify booking version to cancel. Please call us.");
+        return twimlMessage(
+          "Tui Nail & Spa: Could not verify booking version to cancel. Please call us.",
+        );
       }
+
       await squareRequest(`/bookings/${encodeURIComponent(booking.id)}/cancel`, {
         method: "POST",
         body: JSON.stringify({
@@ -102,7 +128,10 @@ export async function POST(request: Request) {
           booking_version: booking.version,
         }),
       });
-      return twimlMessage("2 cancelled! Your appointment has been cancelled on Square.");
+
+      return twimlMessage(
+        "2 cancelled! Your appointment has been cancelled on Square.",
+      );
     }
 
     if (choice === "3") {
@@ -111,10 +140,14 @@ export async function POST(request: Request) {
       );
     }
 
-    return twimlMessage("Tui Nail & Spa: Please reply 1 to Confirm, 2 to Cancel, or 3 to Change your appointment.");
+    return twimlMessage(
+      "Tui Nail & Spa: Please reply 1 to Confirm, 2 to Cancel, or 3 to Change your appointment.",
+    );
   } catch (err) {
     console.error("[sms/reply] error:", err);
-    return twimlMessage("Tui Nail & Spa: Sorry, we had trouble processing your reply. Please call us for assistance.");
+    return twimlMessage(
+      "Tui Nail & Spa: Sorry, we had trouble processing your reply. Please call us for assistance.",
+    );
   }
 }
 
