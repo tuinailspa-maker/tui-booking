@@ -94,7 +94,7 @@ async function resolveTargetBooking(params: {
   url.searchParams.set("start_at_min", new Date(Date.now() - 15 * 60 * 1000).toISOString());
   url.searchParams.set("limit", "20");
 
-  const res = await squareRequest<{ bookings?: SquareBooking[] }>(url.pathname + url.search, {
+  const res = await squareRequest<{ bookings?: SquareBooking[] }>(`/bookings${url.search}`, {
     method: "GET",
   });
 
