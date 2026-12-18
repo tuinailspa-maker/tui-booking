@@ -173,7 +173,7 @@ export async function POST(request: Request) {
       });
 
       return twimlMessage(
-        `Tui Nail & Spa : Rendez-vous supprimé sur Square (${whenFr}). / Appointment removed from Square (${whenEn}). Nouveau RDV / Rebook: ${baseBookingUrl}`,
+        `Tui Nail & Spa : Votre rendez-vous (${whenFr}) a été annulé. / Your appointment (${whenEn}) has been cancelled. Book again: https://book.tuinailspa.ca`,
       );
     }
 
