@@ -92,7 +92,7 @@ async function listCustomerBookings(customerId: string, locationId: string): Pro
   let cursor: string | undefined;
 
   for (let page = 0; page < 5; page += 1) {
-    const url = new URL("https://connect.squareup.com/v2/bookings");
+    const url = new URL("https://connect.squareup.com/bookings");
     url.searchParams.set("location_id", locationId);
     url.searchParams.set("customer_id", customerId);
     url.searchParams.set("start_at_min", from);
@@ -120,7 +120,7 @@ async function listCustomerBookings(customerId: string, locationId: string): Pro
   return bookings;
 }
 
-async function readServiceNames(bookings: SquareBooking[]): Promise<Map<string, string>> {
+async function readServiceNames(bookings: SquareBooking[]): Promise> {
   const ids = [
     ...new Set(
       bookings.flatMap((booking) =>
