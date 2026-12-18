@@ -140,7 +140,7 @@ async function listCustomerBookings(
   return [...byId.values()];
 }
 
-async function readServiceNames(bookings: SquareBooking[]): Promise> {
+async function readServiceNames(bookings: SquareBooking[]): Promise<Map<string, string>> {
   const ids = [
     ...new Set(
       bookings.flatMap((booking) =>
