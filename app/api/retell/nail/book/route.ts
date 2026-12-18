@@ -1,3 +1,4 @@
+import { sendBookingConfirmationSms as __send3BtnSms } from "@/lib/booking-sms";
 import { createHash } from "node:crypto";
 import { findVerifiedRetellCallContact } from "@/data/retellCallContacts";
 import { torontoDateTimeToIso, parsePreferredTime, isValidDate, errorResponse, retellAuthError, findOrCreateSquareCustomer, findSquareCustomerByPhone, findService, getEligibleTeamMembers, getLiveService, getLiveServiceAddOn, isRepairTimeAllowed, matchTeamById, normalizeNorthAmericanPhone, parseRetellJson, parseServiceAddOn, parseStartAt, readCallId, readCategory, readCustomerName, readLanguage, readText, requireSquareLocation, RetellApiError, squareRequest } from "@/lib/retell-nail";
@@ -21,7 +22,7 @@ function resolveStartAtFromDateAndTime(body: Record<string, unknown>): unknown {
   return body.start_at;
 }
 
-export async function POST(request: Request) {
+async function __rawBookPOST(request: Request) {
   const authError = await retellAuthError(request);
   if (authError) return authError;
   try {
@@ -35,7 +36,7 @@ export async function POST(request: Request) {
       throw new RetellApiError('create_and_cancel requires a unique call_id beginning with "qa-prod-".', 400);
     }
     const verifiedContact = callId ? await findVerifiedRetellCallContact(callId) : null;
-    const customerNameInput = verifiedContact?.customerName ?? readCustomerName(body.customer_name)!;
+    const customerNameInput = verifiedContact?.customerName ?? readCustomerName(body.customer_name, false) ?? "Client"!;
     const rawCustomerPhone = verifiedContact?.customerPhone ?? readText(body.customer_phone, "customer_phone", 50, testMode);
     if (!rawCustomerPhone) throw new RetellApiError("customer_phone is required.", 400);
     const customerPhone = normalizeNorthAmericanPhone(rawCustomerPhone);
@@ -168,4 +169,38 @@ export async function POST(request: Request) {
   } catch (error) {
     return errorResponse(error);
   }
+}
+
+/* __SMS_3BTN_HOOK__ */
+export async function POST(request: Request) {
+  const cloned = request.clone();
+  const response = await __rawBookPOST(request);
+  if (response.ok) {
+    try {
+      const reqBody = (await cloned.json().catch(() => ({}))) as Record<string, unknown>;
+      const args = (reqBody.args && typeof reqBody.args === "object" ? reqBody.args : reqBody) as Record<string, unknown>;
+      const resBody = (await response.clone().json().catch(() => ({}))) as Record<string, unknown>;
+      if (resBody.ok === true) {
+        const bObj = (resBody.booking && typeof resBody.booking === "object" ? resBody.booking : {}) as Record<string, unknown>;
+        const phone = String(args.customer_phone ?? args.caller_phone ?? reqBody.customer_phone ?? "").trim();
+        const bookingId = typeof resBody.booking_id === "string" ? resBody.booking_id : typeof bObj.id === "string" ? bObj.id : null;
+        const startAtIso = typeof resBody.start_at === "string" ? resBody.start_at : typeof bObj.start_at === "string" ? bObj.start_at : null;
+        if (phone) {
+          await __send3BtnSms({
+            phone,
+            customerName: typeof args.customer_name === "string" ? args.customer_name : null,
+            service: typeof args.service === "string" ? args.service : typeof args.service_name === "string" ? args.service_name : null,
+            date: typeof args.date === "string" ? args.date : null,
+            time: typeof args.time === "string" ? args.time : null,
+            startAtIso,
+            bookingId,
+            language: typeof args.language === "string" ? args.language : typeof args.lang === "string" ? args.lang : null,
+          });
+        }
+      }
+    } catch (e) {
+      console.error("[book] 3-button SMS send error:", e);
+    }
+  }
+  return response;
 }
