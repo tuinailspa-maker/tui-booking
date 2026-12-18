@@ -61,7 +61,9 @@ async function searchCustomerByName(name: string): Promise<SquareCustomer | null
 
   const normalizedTarget = cleanedName.toLowerCase();
   const exactMatches = (result.customers ?? []).filter(
-    (customer) => `${customer.given_name ?? ""} ${customer.family_name ?? ""}`.trim().toLowerCase() === normalizedTarget,
+    (customer) =>
+      `${customer.given_name ?? ""} ${customer.family_name ?? ""}`.trim().toLowerCase() ===
+      normalizedTarget,
   );
 
   if (exactMatches.length === 1) return exactMatches[0];
@@ -92,19 +94,21 @@ async function listCustomerBookings(customerId: string, locationId: string): Pro
   let cursor: string | undefined;
 
   for (let page = 0; page < 5; page += 1) {
-    const url = new URL("https://connect.squareup.com/bookings");
-    url.searchParams.set("location_id", locationId);
-    url.searchParams.set("customer_id", customerId);
-    url.searchParams.set("start_at_min", from);
-    url.searchParams.set("start_at_max", through);
-    url.searchParams.set("limit", "100");
-    if (cursor) url.searchParams.set("cursor", cursor);
+    const params = new URLSearchParams({
+      location_id: locationId,
+      customer_id: customerId,
+      start_at_min: from,
+      start_at_max: through,
+      limit: "100",
+    });
+    if (cursor) params.set("cursor", cursor);
 
     let result: { bookings?: SquareBooking[]; cursor?: string };
     try {
-      result = await squareRequest<{ bookings?: SquareBooking[]; cursor?: string }>(url.pathname + url.search, {
-        method: "GET",
-      });
+      result = await squareRequest<{ bookings?: SquareBooking[]; cursor?: string }>(
+        `/bookings?${params.toString()}`,
+        { method: "GET" },
+      );
     } catch (error) {
       if (error instanceof RetellApiError && /^resource not found\.?$/i.test(error.message.trim())) {
         return bookings;
@@ -161,7 +165,8 @@ export async function POST(request: Request) {
     const verifiedContact = callId ? await findVerifiedRetellCallContact(callId) : null;
 
     const name = verifiedContact?.customerName ?? readCustomerName(body.customer_name, false);
-    const rawPhone = verifiedContact?.customerPhone ?? readText(body.customer_phone, "customer_phone", 50, false);
+    const rawPhone =
+      verifiedContact?.customerPhone ?? readText(body.customer_phone, "customer_phone", 50, false);
 
     if (!name && !rawPhone) {
       throw new RetellApiError("Provide customer_phone or customer_name.", 400);
@@ -197,20 +202,30 @@ export async function POST(request: Request) {
       status: booking.status ?? "UNKNOWN",
       start_at: booking.start_at ?? null,
       services: (booking.appointment_segments ?? []).map((segment) => ({
-        name: segment.service_variation_id ? serviceNames.get(segment.service_variation_id) ?? "Service" : "Service",
+        name: segment.service_variation_id
+          ? (serviceNames.get(segment.service_variation_id) ?? "Service")
+          : "Service",
         duration_minutes: segment.duration_minutes ?? null,
       })),
       customer_note: booking.customer_note ?? null,
     });
 
     const completed = bookings
-      .filter((booking) => booking.status === "COMPLETED" && booking.start_at && Date.parse(booking.start_at) < now)
+      .filter(
+        (booking) =>
+          booking.status === "COMPLETED" && booking.start_at && Date.parse(booking.start_at) < now,
+      )
       .sort((a, b) => Date.parse(b.start_at!) - Date.parse(a.start_at!))
       .slice(0, 5)
       .map(toSummary);
 
     const upcoming = bookings
-      .filter((booking) => ["ACCEPTED", "PENDING"].includes(booking.status ?? "") && booking.start_at && Date.parse(booking.start_at) >= now)
+      .filter(
+        (booking) =>
+          ["ACCEPTED", "PENDING"].includes(booking.status ?? "") &&
+          booking.start_at &&
+          Date.parse(booking.start_at) >= now,
+      )
       .sort((a, b) => Date.parse(a.start_at!) - Date.parse(b.start_at!))
       .slice(0, 10)
       .map(toSummary);
