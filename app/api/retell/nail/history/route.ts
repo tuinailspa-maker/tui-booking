@@ -76,7 +76,10 @@ async function searchCustomerByName(name: string): Promise<SquareCustomer | null
   return null;
 }
 
-async function searchCustomer(phone: string | null, name: string | null): Promise<SquareCustomer | null> {
+async function searchCustomer(
+  phone: string | null,
+  name: string | null,
+): Promise<SquareCustomer | null> {
   if (phone) {
     const byPhone = await findSquareCustomerByPhone(phone);
     if (byPhone) return byPhone;
@@ -87,15 +90,18 @@ async function searchCustomer(phone: string | null, name: string | null): Promis
   return null;
 }
 
-async function listCustomerBookings(customerId: string, locationId: string): Promise<SquareBooking[]> {
+async function listCustomerBookings(
+  customerId: string,
+  locationId: string,
+): Promise<SquareBooking[]> {
   const now = Date.now();
   const minTime = now - HISTORY_LOOKBACK_MS;
   const maxTime = now + UPCOMING_LOOKAHEAD_MS;
-  const CHUNK_MS = 30 * 24 * 60 * 60 * 1000;
+  const chunkMs = 30 * 24 * 60 * 60 * 1000;
   const byId = new Map<string, SquareBooking>();
 
-  for (let windowStart = minTime; windowStart < maxTime; windowStart += CHUNK_MS) {
-    const windowEnd = Math.min(windowStart + CHUNK_MS, maxTime);
+  for (let windowStart = minTime; windowStart < maxTime; windowStart += chunkMs) {
+    const windowEnd = Math.min(windowStart + chunkMs, maxTime);
     const from = new Date(windowStart).toISOString();
     const through = new Date(windowEnd).toISOString();
     let cursor: string | undefined;
@@ -123,8 +129,8 @@ async function listCustomerBookings(customerId: string, locationId: string): Pro
         throw error;
       }
 
-      for (const b of result.bookings ?? []) {
-        if (b.id) byId.set(b.id, b);
+      for (const booking of result.bookings ?? []) {
+        if (booking.id) byId.set(booking.id, booking);
       }
       cursor = result.cursor;
       if (!cursor) break;
@@ -223,7 +229,9 @@ export async function POST(request: Request) {
     const completed = bookings
       .filter(
         (booking) =>
-          booking.status === "COMPLETED" && booking.start_at && Date.parse(booking.start_at) < now,
+          booking.status === "COMPLETED" &&
+          booking.start_at &&
+          Date.parse(booking.start_at) < now,
       )
       .sort((a, b) => Date.parse(b.start_at!) - Date.parse(a.start_at!))
       .slice(0, 5)
