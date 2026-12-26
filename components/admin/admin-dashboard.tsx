@@ -377,7 +377,13 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
       const response = await fetch("/api/square/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ date }) });
       const result = await response.json().catch(() => null) as { error?: string; appointments?: number; cardPayments?: number; matched?: number; walkIns?: number } | null;
       if (!response.ok) throw new Error(result?.error ?? "Could not sync from Square.");
-      setDaySyncResult({ ok: true, message: `${date}: ${result?.appointments ?? 0} Square appointments · ${result?.cardPayments ?? 0} card payments · ${result?.matched ?? 0} marked paid · ${result?.walkIns ?? 0} walk-ins added` });
+      const freshaResponse = await fetch(`/api/admin/fresha-bookings?date=${encodeURIComponent(date)}`, { cache: "no-store" });
+      const fresha = freshaResponse.ok ? await freshaResponse.json().catch(() => null) as { events?: { status: string; eventType: string }[] } | null : null;
+      const freshaEvents = fresha?.events ?? [];
+      const freshaSynced = freshaEvents.filter((event) => event.status === "processed" && event.eventType !== "BOOKING_CANCELLED").length;
+      const freshaFailed = freshaEvents.filter((event) => event.status === "failed").length;
+      const freshaSummary = !freshaResponse.ok ? "Fresha status unavailable" : `${freshaSynced} Fresha bookings synced${freshaFailed ? ` · ${freshaFailed} Fresha email(s) need attention` : ""}`;
+      setDaySyncResult({ ok: true, message: `${date}: ${result?.appointments ?? 0} Square appointments · ${freshaSummary} · ${result?.cardPayments ?? 0} card payments · ${result?.matched ?? 0} marked paid · ${result?.walkIns ?? 0} walk-ins added` });
       await bookings.mutate();
     } catch (error) {
       setDaySyncResult({ ok: false, message: error instanceof Error ? error.message : "Could not sync from Square." });
@@ -571,7 +577,7 @@ export function AdminDashboard({ initialDate }: { initialDate: string }) {
           void bookings.mutate();
           void syncSquareDay(false);
         }}
-        refreshLabel={isOwner ? "Sync Square for this day" : undefined}
+        refreshLabel={isOwner ? "Sync this day (Square & Fresha)" : undefined}
         onLock={logOut}
         onNewBooking={() => openWalkInEditor()}
         scheduleView={activeTab === "schedule" ? scheduleView : undefined}

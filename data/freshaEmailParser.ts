@@ -720,6 +720,13 @@ function extractReference(text: string) {
   return null;
 }
 
+// Fresha's weekly performance digest ("100% decrease", "4154% increase") has times and prices but is not a booking.
+export function isFreshaReportEmail(input: { subject?: string; text?: string; html?: string; raw?: string }) {
+  const text = `${input.subject ?? ""}\n${input.text || input.html || input.raw || ""}`;
+  const trendMentions = text.match(/\d+(?:[.,]\d+)?\s*%\s*(?:increase|decrease|hausse|baisse|augmentation|diminution)\b/gi) ?? [];
+  return trendMentions.length >= 2;
+}
+
 export function parseFreshaEmail(
   input: { subject?: string; text?: string; html?: string; raw?: string; from?: string; calendar?: string },
   timeZone: string,
