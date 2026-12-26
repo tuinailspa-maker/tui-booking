@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { freshaGuestNumber, freshaGuestReference, knownTechnician, parseFreshaEmail, resolveSpaTimeZone } from "@/data/freshaEmailParser";
+import { freshaGuestNumber, freshaGuestReference, isFreshaReportEmail, knownTechnician, parseFreshaEmail, resolveSpaTimeZone } from "@/data/freshaEmailParser";
 import { maskContact, maskName } from "@/data/freshaBookingDetails";
 import { squareShiftTechnician } from "@/data/freshaShift";
 import { decodeEncodedWords, decodeMimeEmail, looksLikeMime } from "@/data/freshaMime";
@@ -202,6 +202,11 @@ export async function POST(request: Request) {
     if (markerFields.length) {
       logEvent("loop_guard_ignored", { source: "square_sync_marker", fields: markerFields });
       return Response.json({ ok: true, processed: false, reason: "fresha_sync_loop_guard" });
+    }
+
+    if (isFreshaReportEmail(email)) {
+      logEvent("report_email_ignored", { subject: email.subject?.slice(0, 120) });
+      return Response.json({ ok: true, processed: false, reason: "fresha_report_email" });
     }
 
     // process.env.TZ is ":UTC" on Vercel/Lambda and is the server zone, not the spa's, so it is deliberately ignored.
