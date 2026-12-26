@@ -123,6 +123,39 @@ export async function getStaffRoster(locationId: string): Promise<StaffMember[]>
   }
 }
 
+/**
+ * Team member id → name for reading past checkouts. Unlike getStaffRoster this keeps every
+ * Square team member (inactive or not bookable too), so old bookings never fall back to
+ * "Unassigned". Known columns always keep their names: Jenny, Melika, Nana, Option 1, Option 2.
+ */
+export async function getTeamMemberNameMap(locationId: string): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  const roster = await getStaffRoster(locationId);
+  for (const member of roster) names.set(member.teamMemberId, member.name);
+  try {
+    let cursor: string | undefined;
+    do {
+      const response = await fetch(`${squareBaseUrl()}/team-members/search`, {
+        method: "POST",
+        cache: "no-store",
+        headers: authHeaders(true),
+        body: JSON.stringify({ limit: 200, ...(cursor ? { cursor } : {}) }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error("Square team member search failed.");
+      for (const member of (data.team_members ?? []) as { id: string; given_name?: string; family_name?: string }[]) {
+        if (names.has(member.id)) continue;
+        names.set(member.id, [member.given_name, member.family_name].filter(Boolean).join(" ").trim() || `Team ${member.id.slice(-4)}`);
+      }
+      cursor = data.cursor;
+    } while (cursor);
+  } catch (error) {
+    console.error("[v0] Square full team lookup failed, using roster names:", error instanceof Error ? error.message : error);
+  }
+  for (const [name, id] of Object.entries(SQUARE_TEAM_MEMBER_IDS)) names.set(id, name);
+  return names;
+}
+
 /** Every Square booking segment for one team member that overlaps [fromMs, toMs]. */
 export async function fetchBusyWindows(locationId: string, teamMemberId: string, fromMs: number, toMs: number): Promise<BusyWindow[]> {
   const windows: BusyWindow[] = [];

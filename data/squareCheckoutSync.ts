@@ -5,7 +5,7 @@ import { appointmentBillMerges, REPORT_USER_ID, reportsDb, serviceRevenueReports
 import { SQUARE_API_VERSION } from "@/data/squareConfig";
 import { SQUARE_ADDON_VARIATION_LINK_PREFIX } from "@/data/squareServiceMap";
 import type { SquarePaymentSummary } from "@/data/squarePayment";
-import { getStaffRoster } from "@/data/squareStaff";
+import { getTeamMemberNameMap } from "@/data/squareStaff";
 import { getServiceVariationLinks } from "@/data/squareVariations";
 import { allServices, serviceById, serviceDisplayName, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
 import { normalizeReportServices, type ReportModifier, type ReportServiceLine } from "@/data/reportServices";
@@ -1124,14 +1124,14 @@ type ReconcileOptions = { walkInWindow?: { start: Date; end: Date }; stats?: Rec
  * and reconciles its checkouts into Neon. Unmatched card payments become walk-in records.
  */
 export async function syncSquareDate(date: string, { walkIns = true, eventPayment }: { walkIns?: boolean; eventPayment?: SquarePaymentRecord } = {}) {
-  const [bookings, roster, index] = await Promise.all([fetchDayBookings(date), getStaffRoster(ADMIN_LOCATION_ID), loadVariationIndex()]);
+  const [bookings, staffNameById, index] = await Promise.all([fetchDayBookings(date), getTeamMemberNameMap(ADMIN_LOCATION_ID), loadVariationIndex()]);
   const dayStart = torontoMidnightUtc(date);
   const dayEnd = torontoMidnightUtc(nextDate(date));
   const stats: ReconcileStats & { appointments: number } = { appointments: bookings.length, cardPayments: 0, matched: 0, walkIns: 0 };
   const reconciled = await reconcileSquareCheckouts(
     groupSquareBookings(bookings),
     index,
-    new Map(roster.map((member) => [member.teamMemberId, member.name])),
+    staffNameById,
     new Date(dayStart.getTime() - EARLY_CHECKOUT_WINDOW_MS),
     new Date(dayEnd.getTime() + LATE_CHECKOUT_WINDOW_MS),
     { walkInWindow: walkIns ? { start: dayStart, end: dayEnd } : undefined, stats, eventPayment },
