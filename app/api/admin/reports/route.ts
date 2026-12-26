@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
-import { and, asc, eq, gte, lte } from "drizzle-orm";
+import { and, asc, eq, gte, lte, or, sql } from "drizzle-orm";
+import { splitReportByTechnician } from "@/data/technicianSplit";
 import { isVerifiedOwner, verifyAdminSession } from "@/data/teamAccess";
 import { REPORT_USER_ID, reportsDb, serviceRevenueReports } from "@/data/reports-db";
 import { getAppointmentMergeContext, matchesMergedBookingIds } from "@/data/appointmentMerges";
@@ -44,7 +45,9 @@ function parseReportServices(value: unknown): ReportService[] | null {
         modifiers.push({ name: modifierName, amount: Math.round(modifierAmount * 100) / 100, ...(modifierDuration !== undefined ? { durationMinutes: Number(modifierDuration) } : {}) });
       }
     }
-    services.push({ name, amount: Math.round(amount * 100) / 100, ...(durationMinutes !== undefined ? { durationMinutes: Number(durationMinutes) } : {}), ...(modifiers ? { modifiers } : {}) });
+    if (service.technician !== undefined && typeof service.technician !== "string") return null;
+    const lineTechnician = typeof service.technician === "string" ? service.technician.trim().slice(0, 100) : "";
+    services.push({ name, amount: Math.round(amount * 100) / 100, ...(durationMinutes !== undefined ? { durationMinutes: Number(durationMinutes) } : {}), ...(modifiers ? { modifiers } : {}), ...(lineTechnician ? { technician: lineTechnician } : {}) });
   }
   return services;
 }
@@ -62,15 +65,23 @@ export async function GET(request: Request) {
         eq(serviceRevenueReports.userId, REPORT_USER_ID),
         gte(serviceRevenueReports.businessDate, from),
         lte(serviceRevenueReports.businessDate, to),
-        session.role === "staff" ? eq(serviceRevenueReports.technician, session.name) : undefined,
+        session.role === "staff"
+          ? or(
+            eq(serviceRevenueReports.technician, session.name),
+            sql`${serviceRevenueReports.services} @> ${JSON.stringify([{ technician: session.name }])}::jsonb`,
+          )
+          : undefined,
       )).orderBy(asc(serviceRevenueReports.transactedAt), asc(serviceRevenueReports.guestIndex)),
       getStaffRoster(ADMIN_LOCATION_ID),
     ]);
+    const splitRecords = records
+      .flatMap((record) => splitReportByTechnician({ ...record, services: normalizeReportServices(record.services) }))
+      .filter((record) => session.role !== "staff" || record.technician === session.name);
     const technicians = Array.from(new Set([
       ...roster.map((member) => member.name),
-      ...records.map((record) => record.technician),
+      ...splitRecords.map((record) => record.technician),
     ])).filter((name) => name && name !== "Unassigned" && !/^Option\s+\d+$/i.test(name)).sort((left, right) => left.localeCompare(right));
-    return NextResponse.json({ records: records.map((record) => ({ ...record, services: normalizeReportServices(record.services) })), technicians, role: session.role, viewer: session.name, webhookConfigured: Boolean(process.env.GOOGLE_SHEETS_REPORTS_WEBHOOK_URL) }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json({ records: splitRecords, technicians, role: session.role, viewer: session.name, webhookConfigured: Boolean(process.env.GOOGLE_SHEETS_REPORTS_WEBHOOK_URL) }, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return NextResponse.json({ error: "Reports storage is temporarily unavailable." }, { status: 503 });
   }

@@ -3,12 +3,14 @@ import { isVerifiedOwner } from "@/data/teamAccess";
 import { and, eq, gte, inArray, lte } from "drizzle-orm";
 import { REPORT_USER_ID, reportsDb, serviceRevenueReports } from "@/data/reports-db";
 import { SQUARE_API_VERSION } from "@/data/squareConfig";
+import { ADMIN_LOCATION_ID } from "@/data/squareCheckoutSync";
 
 type SquarePayment = { order_id?: string; tip_money?: { amount?: number; currency?: string } };
 
 export async function POST(request: Request) {
   if (!await isVerifiedOwner(request)) return NextResponse.json({ error: "Owner access required." }, { status: 401, headers: { "Cache-Control": "no-store" } });
-  if (!process.env.SQUARE_ACCESS_TOKEN || !process.env.SQUARE_LOCATION_ID) return NextResponse.json({ error: "Square payment sync is not configured." }, { status: 503 });
+  const locationId = process.env.SQUARE_LOCATION_ID || ADMIN_LOCATION_ID;
+  if (!process.env.SQUARE_ACCESS_TOKEN || !locationId) return NextResponse.json({ error: "Square payment sync is not configured." }, { status: 503 });
   let body: { from?: string; to?: string };
   try { body = await request.json(); } catch { return NextResponse.json({ error: "Invalid date range." }, { status: 400 }); }
   if (!body.from || !body.to || !/^\d{4}-\d{2}-\d{2}$/.test(body.from) || !/^\d{4}-\d{2}-\d{2}$/.test(body.to) || body.from > body.to) return NextResponse.json({ error: "Provide a valid date range." }, { status: 400 });
@@ -20,14 +22,16 @@ export async function POST(request: Request) {
     ));
     const orderIds = [...new Set(records.flatMap((record) => record.squareOrderId ? [record.squareOrderId] : []))];
     if (orderIds.length === 0) return NextResponse.json({ syncedOrders: 0, syncedRecords: 0 });
-    const beginTime = new Date(`${body.from}T00:00:00.000Z`).toISOString();
-    const endTime = new Date(`${body.to}T23:59:59.999Z`).toISOString();
-    const origin = process.env.SQUARE_ENVIRONMENT === "production" ? "https://connect.squareup.com" : "https://connect.squareupsandbox.com";
+    // Business dates are Montréal days; pad the UTC window so late-evening and next-morning payments are included.
+    const beginTime = new Date(Date.parse(`${body.from}T00:00:00.000Z`) - 24 * 60 * 60 * 1000).toISOString();
+    const endTime = new Date(Math.min(Date.now(), Date.parse(`${body.to}T23:59:59.999Z`) + 36 * 60 * 60 * 1000)).toISOString();
+    // Same rule as the checkout sync: production unless explicitly configured for sandbox.
+    const origin = process.env.SQUARE_ENVIRONMENT === "sandbox" ? "https://connect.squareupsandbox.com" : "https://connect.squareup.com";
     let cursor: string | undefined;
     const matchedPayments: SquarePayment[] = [];
     do {
       const url = new URL("/v2/payments", origin);
-      url.searchParams.set("location_id", process.env.SQUARE_LOCATION_ID);
+      url.searchParams.set("location_id", locationId);
       url.searchParams.set("begin_time", beginTime);
       url.searchParams.set("end_time", endTime);
       url.searchParams.set("sort_order", "ASC");
@@ -47,7 +51,7 @@ export async function POST(request: Request) {
     }
     let syncedRecords = 0;
     for (const [orderId, tipCents] of tipByOrder) {
-      const orderRecords = records.filter((record) => record.squareOrderId === orderId);
+      const orderRecords = records.filter((record) => record.squareOrderId === orderId).sort((left, right) => left.bookingId.localeCompare(right.bookingId) || left.guestIndex - right.guestIndex);
       if (!orderRecords.length) continue;
       const subtotals = orderRecords.map((record) => Math.max(0, Math.round(Number(record.serviceSubtotal) * 100)));
       const subtotalTotal = subtotals.reduce((sum, value) => sum + value, 0);
