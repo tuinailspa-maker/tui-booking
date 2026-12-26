@@ -1,7 +1,8 @@
 import { allServices, serviceDisplayName, serviceDisplayNameWithAddOn, type ServiceAddOnKey } from "@/data/serviceTree";
 
 export type ReportModifier = { name: string; amount: number; durationMinutes?: number };
-export type ReportServiceLine = { name: string; amount: number; durationMinutes?: number; modifiers?: ReportModifier[] };
+/** `technician` is set only when a guest's services were done by more than one technician. */
+export type ReportServiceLine = { name: string; amount: number; durationMinutes?: number; modifiers?: ReportModifier[]; technician?: string };
 
 const normalizeName = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 

@@ -133,6 +133,7 @@ export function ReportsDashboard() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [syncDate, setSyncDate] = useState(montrealToday);
+  const [syncTo, setSyncTo] = useState(montrealToday);
   const [paymentSyncing, setPaymentSyncing] = useState(false);
   const [paymentTarget, setPaymentTarget] = useState<PaymentOverrideTarget | null>(null);
   const today = montrealToday();
@@ -162,10 +163,11 @@ export function ReportsDashboard() {
     setError("");
     setNotice("");
     try {
-      const response = await fetch("/api/admin/payments/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ date: syncDate }) });
+      const response = await fetch("/api/admin/payments/sync", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ from: syncDate, to: syncTo < syncDate ? syncDate : syncTo }) });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || "Could not sync Square payments.");
-      setNotice(`Square payments for ${result.date}: ${result.cardPayments} card payments found · ${result.matched} bookings marked paid · ${result.walkIns} walk-in records created.`);
+      const failed = Array.isArray(result.failedDates) && result.failedDates.length > 0 ? ` · Failed days: ${result.failedDates.join(", ")} (try again)` : "";
+      setNotice(`Square payments for ${result.days} day(s): ${result.cardPayments} card payments found · ${result.matched} bookings marked paid · ${result.walkIns} walk-in records created${failed}.`);
       await reports.mutate();
     } catch (syncError) {
       setError(syncError instanceof Error ? syncError.message : "Could not sync Square payments.");
@@ -194,8 +196,9 @@ export function ReportsDashboard() {
   return <section className={`reports-panel ${styles.root}`} aria-labelledby="reports-title">
     <div className="reports-heading"><div><span className="admin-eyebrow">REVENUE & PAYROLL</span><h2 id="reports-title">Service reports</h2><p>Checkout totals, tips, and technician turns · all dates in Montréal time</p></div><div className="reports-actions"><button type="button" className="admin-secondary-button" onClick={() => void syncTips()} disabled={syncing || !records.some((record) => record.squareOrderId)}>{syncing ? "Syncing tips…" : "Sync Tips from Square"}</button><button type="button" className="admin-secondary-button" onClick={() => printOptionSlip(visibleRecords, technicianFilter ?? "")} disabled={!OPTION_TECHNICIANS.includes(technicianFilter ?? "") || visibleRecords.length === 0}>Print 58mm Option slip</button><button type="button" className="admin-primary-button" onClick={() => exportCsv(visibleRecords)} disabled={visibleRecords.length === 0}>Export CSV</button></div></div>
     <form className={styles.paymentSync} onSubmit={(event) => { event.preventDefault(); void syncPayments(); }}>
-      <div><strong>Pull missing Square card payments</strong><span>Matches card sales from Square POS / Appointments to bookings for one day (Montréal time); unmatched sales become walk-in records.</span></div>
-      <label>Date<input type="date" value={syncDate} max={today} required onChange={(event) => setSyncDate(event.target.value)} /></label>
+      <div><strong>Pull missing Square card payments</strong><span>Matches card sales from Square POS / Appointments to bookings for a date range of up to 31 days (Montréal time). Safe to re-run: existing records are updated, never duplicated. Unmatched sales become walk-in records.</span></div>
+      <label>From<input type="date" value={syncDate} max={today} required onChange={(event) => { setSyncDate(event.target.value); if (syncTo < event.target.value) setSyncTo(event.target.value); }} /></label>
+      <label>To<input type="date" value={syncTo} min={syncDate} max={today} required onChange={(event) => setSyncTo(event.target.value)} /></label>
       <button type="submit" className="admin-primary-button" disabled={paymentSyncing || !syncDate}>{paymentSyncing ? "Syncing payments…" : "Sync Square Payments"}</button>
     </form>
     <div className="reports-filters" role="group" aria-label="Report date range">

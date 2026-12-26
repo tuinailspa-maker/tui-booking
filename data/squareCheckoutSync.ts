@@ -549,7 +549,56 @@ function selectionFromOrderItems(order: SquareOrder, index: VariationIndex, gues
   return serviceIds.length ? { serviceIds, addOns } : null;
 }
 
-function orderReportServices(order: SquareOrder, index: VariationIndex, guestIndex?: number, requireGuestNotes = false): ReportServiceLine[] {
+type OrderLineItem = NonNullable<SquareOrder["line_items"]>[number];
+type LineTechnicianResolver = (item: { catalogObjectId?: string; serviceId?: string; note?: string }) => string | undefined;
+
+/**
+ * Square stores the technician on each appointment segment. When one guest's segments name more than one
+ * technician, this matches each paid line (by catalog variation, then by service) to its segment's technician.
+ * Returns undefined for single-technician bookings so their records stay exactly as before.
+ */
+function segmentTechnicianResolver(booking: SyncBooking | undefined, staffNameById: Map<string, string>, index: VariationIndex): LineTechnicianResolver | undefined {
+  const segments = (booking?.appointment_segments ?? []).flatMap((segment) => {
+    const name = segment.team_member_id ? staffNameById.get(segment.team_member_id) : undefined;
+    if (!name) return [];
+    const variationId = segment.service_variation_id;
+    return [{ name, variationId, serviceId: variationId ? index.byVariationId.get(variationId)?.serviceId : undefined }];
+  });
+  if (new Set(segments.map((segment) => segment.name)).size <= 1) return undefined;
+  const used = new Set<number>();
+  const take = (matches: (segment: (typeof segments)[number]) => boolean) => {
+    const position = segments.findIndex((segment, segmentIndex) => !used.has(segmentIndex) && matches(segment));
+    if (position < 0) return undefined;
+    used.add(position);
+    return segments[position].name;
+  };
+  return ({ catalogObjectId, serviceId, note }) => {
+    const fromNote = note?.match(/Technician:\s*([^·;\n]+)/i)?.[1]?.trim();
+    if (fromNote) return fromNote;
+    return (catalogObjectId ? take((segment) => segment.variationId === catalogObjectId) : undefined)
+      ?? (serviceId ? take((segment) => segment.serviceId === serviceId) : undefined);
+  };
+}
+
+const serviceIdByDisplayName = new Map(allServices.flatMap((service) => {
+  const names = [serviceDisplayName(service, "en"), serviceDisplayNameWithAddOn(service, "en")];
+  return names.map((name) => [name, service.id] as const);
+}));
+
+/** Adds per-line technicians to saved services that have none yet; returns null when nothing changes. */
+function tagServicesWithTechnicians(services: ReportServiceLine[], resolver: LineTechnicianResolver | undefined): ReportServiceLine[] | null {
+  if (!resolver || services.some((line) => line.technician)) return null;
+  let tagged = false;
+  const next = services.map((line) => {
+    const technician = resolver({ serviceId: serviceIdByDisplayName.get(line.name) });
+    if (!technician) return line;
+    tagged = true;
+    return { ...line, technician };
+  });
+  return tagged ? next : null;
+}
+
+function orderReportServices(order: SquareOrder, index: VariationIndex, guestIndex?: number, requireGuestNotes = false, technicianOf?: LineTechnicianResolver): ReportServiceLine[] {
   const allItems = order.line_items ?? [];
   const hasGuestNotes = allItems.some((item) => /\bGuest\s+\d+\b/i.test(item.note ?? ""));
   const items = guestIndex !== undefined && hasGuestNotes
@@ -558,9 +607,11 @@ function orderReportServices(order: SquareOrder, index: VariationIndex, guestInd
   const services: ReportServiceLine[] = [];
   const provisionalParents = new Set<ReportServiceLine>();
 
-  for (const item of items) {
+  for (const item of items as OrderLineItem[]) {
     const ref = resolveOrderItemRef(item, index, order);
     const service = ref ? serviceById.get(ref.serviceId) : undefined;
+    const lineTechnician = ref?.addOnKey ? undefined : technicianOf?.({ catalogObjectId: item.catalog_object_id, serviceId: ref?.serviceId, note: item.note });
+    const technicianField = lineTechnician ? { technician: lineTechnician } : {};
     const quantity = Math.max(1, Number(item.quantity) || 1);
     const modifierTotalCents = (item.modifiers ?? []).reduce((sum, modifier) => {
       const modifierQuantity = Math.max(1, Number(modifier.quantity) || 1);
@@ -609,6 +660,7 @@ function orderReportServices(order: SquareOrder, index: VariationIndex, guestInd
         provisionalParent.amount = amount;
         provisionalParent.durationMinutes = service.durationMinutes;
         provisionalParent.modifiers = [...(provisionalParent.modifiers ?? []), ...modifiers];
+        if (lineTechnician && !provisionalParent.technician) provisionalParent.technician = lineTechnician;
         provisionalParents.delete(provisionalParent);
         continue;
       }
@@ -618,6 +670,7 @@ function orderReportServices(order: SquareOrder, index: VariationIndex, guestInd
       amount,
       ...(service ? { durationMinutes: service.durationMinutes } : {}),
       ...(modifiers.length ? { modifiers } : {}),
+      ...technicianField,
     });
   }
   return normalizeReportServices(services);
@@ -870,6 +923,32 @@ export async function reconcileSquareCheckouts(
           eq(serviceRevenueReports.bookingId, group.primaryId),
         ));
       }
+      // The checkout was saved in /admin before Square finished the payment (e.g. tip entered on the
+      // terminal afterwards). Keep the owner's services and technicians, but bring card tips up to date.
+      const orderedRows = [...bookingRows].sort((left, right) => left.guestIndex - right.guestIndex);
+      const linkedTipShares = allocate(payment.tipCents, orderedRows.map((row) => Math.round(Number(row.serviceSubtotal) * 100)));
+      for (const [rowIndex, row] of orderedRows.entries()) {
+        const changes: Partial<typeof serviceRevenueReports.$inferInsert> = {};
+        if (payment.paymentMethod === "Card" && row.paymentMethod === "Card") {
+          const tip = toAmount(linkedTipShares[rowIndex] ?? 0);
+          if (Number(row.tipAmount) !== Number(tip) || row.squareTipAmount === null || Number(row.squareTipAmount) !== Number(tip)) {
+            changes.tipAmount = tip;
+            changes.squareTipAmount = tip;
+          }
+          if (!row.cardBrand && payment.cardBrand) changes.cardBrand = payment.cardBrand;
+          if (!row.cardLast4 && payment.cardLast4) changes.cardLast4 = payment.cardLast4;
+          if (!row.cardEntryMethod && payment.cardEntryMethod) changes.cardEntryMethod = payment.cardEntryMethod;
+        }
+        const tagged = tagServicesWithTechnicians(row.services, segmentTechnicianResolver(group.bookings[row.guestIndex], staffNameById, index));
+        if (tagged) changes.services = tagged;
+        if (Object.keys(changes).length === 0) continue;
+        console.log("[square-sync] Updating linked checkout", { bookingId: group.primaryId, guestIndex: row.guestIndex, fields: Object.keys(changes) });
+        await reportsDb.update(serviceRevenueReports).set({ ...changes, updatedAt: new Date() }).where(and(
+          eq(serviceRevenueReports.userId, REPORT_USER_ID),
+          eq(serviceRevenueReports.bookingId, group.primaryId),
+          eq(serviceRevenueReports.guestIndex, row.guestIndex),
+        ));
+      }
       const selections = group.bookings.map((booking) => resolveBookingSelection(booking, index));
       results.set(group.primaryId, {
         bookingId: group.primaryId,
@@ -882,8 +961,8 @@ export async function reconcileSquareCheckouts(
     const orderGuestIndices = group.bookings.map((booking, index) =>
       Math.max(0, Number(booking.seller_note?.match(GROUP_MARKER)?.[2] ?? index + 1) - 1),
     );
-    const orderServicesByGuest = orderGuestIndices.map((orderGuestIndex) =>
-      orderReportServices(match.order, index, orderGuestIndex, group.bookings.length > 1),
+    const orderServicesByGuest = orderGuestIndices.map((orderGuestIndex, bookingIndex) =>
+      orderReportServices(match.order, index, orderGuestIndex, group.bookings.length > 1, segmentTechnicianResolver(group.bookings[bookingIndex], staffNameById, index)),
     );
     const orderWeights = orderServicesByGuest.map((services) => services.reduce((total, service) =>
       total + Math.round((service.amount + (service.modifiers ?? []).reduce((sum, modifier) => sum + modifier.amount, 0)) * 100), 0),
@@ -900,9 +979,12 @@ export async function reconcileSquareCheckouts(
 
     for (const [guestIndex, booking] of group.bookings.entries()) {
       const lines = bill.guestLines[guestIndex] ?? [];
-      const fallbackServices = lines.map((line) => {
+      const fallbackTechnicianOf = segmentTechnicianResolver(booking, staffNameById, index);
+      const fallbackServices: ReportServiceLine[] = lines.map((line) => {
         const service = serviceById.get(line.serviceId);
+        const lineTechnician = fallbackTechnicianOf?.({ serviceId: line.serviceId });
         return {
+          ...(lineTechnician ? { technician: lineTechnician } : {}),
           name: service ? serviceDisplayNameWithAddOn(service, "en") : line.nameEn,
           amount: line.basePriceCents / 100,
           ...(service ? { durationMinutes: service.durationMinutes } : {}),
